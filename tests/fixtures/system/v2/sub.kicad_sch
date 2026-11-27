@@ -1,0 +1,24 @@
+(kicad_sch
+	(version 20231120)
+	(generator "eeschema")
+	(generator_version "9.0")
+	(uuid "44444444-4444-4444-4444-444444444444")
+	(paper "A4")
+	(lib_symbols)
+	(wire
+		(pts
+			(xy 100 100) (xy 120 100)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "55555555-5555-5555-5555-555555555555")
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+	(embedded_fonts no)
+)

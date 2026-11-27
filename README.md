@@ -130,3 +130,12 @@ plot_kicad_pcb board.kicad_pcb
   Attributes Diff
   <br>
 </p>
+
+# Development
+
+## Testing
+
+```bash
+pytest # (~4 s, no KiCad/Playwright required)
+pytest --slow # (~8 s, end to end tests, skipped if KiCad/Playwright can't be found)
+```

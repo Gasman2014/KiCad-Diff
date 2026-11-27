@@ -23,6 +23,7 @@
 - Run tests from the repo root: `python3 -m pytest -q`
   - `pytest.ini` sets `pythonpath = kidiff` and `testpaths = tests`.
   - SVN tests require `svn` and `svnadmin`; they skip when those tools are missing.
+  - The live-asset system test (`tests/test_system_live_assets.py`) is marked `slow` and skipped by default; run it with `python3 -m pytest --slow`. It needs Playwright (`python3 -m playwright install chromium`), KiCad (`pcbnew` + `kicad-cli`), and `git`; it skips otherwise. It builds a throwaway git repo from `tests/fixtures/system/v1|v2`, runs `kidiff --live-assets`, drives the site with Playwright, and edits `kidiff/assets/` in place (restored afterwards) to prove live asset/template reload.
 - Check browser JS syntax: `node --check kidiff/assets/triptych.js`
 - If `kicad-cli` is not on `PATH`, common macOS locations are:
   - `/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli`

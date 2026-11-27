@@ -30,7 +30,7 @@ def svn_project(tmp_path):
     (project_path / "sub").mkdir(parents=True)
     (project_path / "top.kicad_sch").write_text("top schematic")
     (project_path / "board.kicad_pcb").write_text("board")
-    # Subsheets can be anyway. We handle same dir, and sub dirs.
+    # Subsheets can be anywhere. We handle same dir, and sub dirs.
     (project_path / "sub-sheet.kicad_sch").write_text("sub schematic")
     (project_path / "sub" / "sub-dir-sheet.kicad_sch").write_text("nested schematic")
     (project_path / "sub" / "notes.txt").write_text("not a schematic")
