@@ -19,11 +19,8 @@ with open(script_path + "/index_footer.html", "r") as file:
 
 # Triptych Page(s)
 
-with open(script_path + "/triptych.js", "r") as file:
-    triptych_js = "".join(map(str, file.readlines()))
-
 with open(script_path + "/triptych.html", "r") as file:
     triptych_html = "".join(map(str, file.readlines()))
 
 
-triptych_footer = "<script>" + triptych_js + "</script></body></html>"
+triptych_footer = '<script src="triptych.js"></script></body></html>'

@@ -35,7 +35,7 @@
 - `kidiff/plot_kicad_pcb.py` uses KiCad's `pcbnew` Python API to plot PCB layers to SVG. It writes `pcb/*.svg` under each revision directory and intentionally plots `Edge_Cuts` into every layer SVG.
 - `kidiff/scms/` contains the SCM adapters. `generic.scm` defines the interface; `git.py`, `svn.py`, and `fossil.py` implement `get_boards`, `get_pages`, `get_artefacts`, and `split_repo_path` as static methods.
 - `kidiff/settings.py` holds process-wide settings (`verbose`, `output_dir`, tool paths) and the `run_cmd()` helper. `sch_plot_prog` is resolved with `shutil.which("kicad-cli")` at import time.
-- `kidiff/assets/` contains HTML/CSS/JS templates. `html_data.py` reads them at import time and inlines `triptych.js` into generated triptych pages.
+- `kidiff/assets/` contains HTML/CSS/JS assets. `html_data.py` reads the HTML templates at import time; `generate_assets()` copies `style.css`, `triptych.css`, `triptych.js`, and `favicon.ico` into the output tree. Triptych pages link `triptych.js` from the bottom of the page.
 - Output layout under `settings.output_dir` is:
   - `<hash1>/pcb/`, `<hash2>/pcb/`
   - `<hash1>/sch/`, `<hash2>/sch/`
@@ -51,7 +51,7 @@
 - Use `settings.run_cmd(cwd, [args...])` for external commands instead of raw `subprocess`, so verbosity and logging stay consistent. It returns `(stdout, stderr)` with stdout stripped; it does not raise on non-zero exit codes, so callers must inspect the output.
 - Keep SCM commands relative to the repo/project directories. Support both repository roots and nested KiCad project directories.
 - HTML templates are Python `str.format()` templates. Avoid unescaped literal `{}` in `.html` files that are formatted; put JS/CSS in their own files when possible.
-- Browser JS uses `var`, `snake_case` function names, 4-space indentation, and semicolons. `triptych.js` is inlined at generation time.
+- Browser JS uses `var`, `snake_case` function names, 4-space indentation, and semicolons. `triptych.js` is copied to `web/triptych/` at generation time and linked from the bottom of each page.
 - Keep the layer-ID list in `html_class_from_layer_id` ordered. Inner layers cycle colors with `layer_id % 8`; schematic pages use negative IDs and the `F_Fab` class.
 - Tests are minimal `pytest` tests. Use real CLI tools and `tmp_path`; do not add `pytest-mock` or similar mocking dependencies.
 - Keep runtime and development dependencies separate: `requirements.txt` vs `requirements-dev.txt`.
@@ -60,7 +60,8 @@
 ## Guardrails
 
 - Do not edit generated output (`<output_dir>/web/`, triptych HTML, SVGs, `diff.txt`). Edit `kidiff/assets/` and re-run `kidiff`.
-- `triptych.js` and the HTML templates are read at import/generation time. Re-run `kidiff` after changing them. Browser cache and pan/zoom cookies can hide changes; clear cookies when testing.
+- HTML templates are read at import time and `triptych.js` is copied during generation. Re-run `kidiff` after changing them. Browser cache and pan/zoom cookies can hide changes; hard-reload and clear cookies when testing.
+- Keep `triptych.js` copied in `generate_assets()`; triptych pages load it with `<script src="triptych.js"></script>` at the bottom so the load order stays after the generated diff HTML.
 - Do not commit generated `.kidiff/`, `web/`, SVG output, `__pycache__`, or `.pytest_cache`.
 - Do not run `plot_kicad_pcb.py` with a generic Python. `pcbnew` is only available in KiCad's Python; use `bin/plot_kicad_pcb` or the KiCad Python path.
 - Do not assume `kicad-cli` is on `PATH`. If schematic export is skipped, check `settings.sch_plot_prog` and install/path KiCad CLI.

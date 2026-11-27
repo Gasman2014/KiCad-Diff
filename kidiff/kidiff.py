@@ -256,6 +256,7 @@ def generate_assets(repo_path, kicad_project_dir, board_filename, output_dir1, o
     web_index = os.path.join(web_dir + "/index.html")
     web_style = os.path.join(web_dir + "/style.css")
     triptych_style = os.path.join(triptych_dir + "triptych.css")
+    triptych_script = os.path.join(triptych_dir + "triptych.js")
     web_favicon = os.path.join(web_dir + "/favicon.ico")
     blank_svg = os.path.join(assets_folder + "/blank.svg")
 
@@ -270,6 +271,9 @@ def generate_assets(repo_path, kicad_project_dir, board_filename, output_dir1, o
 
     triptych_css = os.path.join(assets_folder, "triptych.css")
     shutil.copyfile(triptych_css, triptych_style)
+
+    triptych_js = os.path.join(assets_folder, "triptych.js")
+    shutil.copyfile(triptych_js, triptych_script)
 
     favicon = os.path.join(assets_folder, "favicon.ico")
     shutil.copyfile(favicon, web_favicon)
