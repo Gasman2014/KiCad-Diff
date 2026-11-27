@@ -7,6 +7,7 @@
 
 import argparse
 import os
+import io
 import shutil
 import re
 import signal
@@ -37,6 +38,18 @@ socketserver.TCPServer.allow_reuse_address = True
 script_path = os.path.dirname(os.path.realpath(__file__))
 assets_folder = os.path.join(script_path, "assets")
 icon_path = os.path.join(assets_folder, "favicon.ico")
+
+# Bundled assets served from kidiff/assets/ in live_assets mode, keyed by the
+# path they occupy under the output directory's web tree (POSIX separators).
+live_asset_paths = {
+    "web/style.css": "style.css",
+    "web/favicon.ico": "favicon.ico",
+    "web/triptych/triptych.css": "triptych.css",
+    "web/triptych/triptych.js": "triptych.js",
+}
+
+# Page data stashed by assemble_html() so live_assets mode can re-render pages.
+live_pages = None
 
 Handler = http.server.SimpleHTTPRequestHandler
 
@@ -443,6 +456,39 @@ def html_class_from_layer_id(layer_id):
     return class_name
 
 
+def index_page_values(output_dir1, output_dir2, commit_datetimes, board1_info, board2_info):
+    """Collect the placeholder values used by index_header.html and index_gallery_item.html."""
+
+    date1, time1, date2, time2 = commit_datetimes.replace('"', "").split(" ")
+
+    return {
+        "board_title": board1_info.get("title"),
+        "board_company": board1_info.get("company"),
+        "date1": date1,
+        "date2": date2,
+        "time1": time1,
+        "time2": time2,
+        "hash1": output_dir1,
+        "hash2": output_dir2,
+        "thickness1": board1_info.get("thickness"),
+        "thickness2": board2_info.get("thickness"),
+        "drawings1": board1_info.get("drawings"),
+        "drawings2": board2_info.get("drawings"),
+        "tracks1": board1_info.get("tracks"),
+        "tracks2": board2_info.get("tracks"),
+        "zones1": board1_info.get("zones"),
+        "zones2": board2_info.get("zones"),
+        "modules1": board1_info.get("modules"),
+        "modules2": board2_info.get("modules"),
+        "nets1": board1_info.get("nets"),
+        "nets2": board2_info.get("nets"),
+    }
+
+
+def render_index_header(values):
+    return custom_page.index_header.format(**values)
+
+
 def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, output_dir1, output_dir2, commit_datetimes):
     """Write out HTML using template. Iterate through files in diff directories, generating
     thumbnails and three way view (triptych) page.
@@ -456,56 +502,22 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
 
     index_html = open(web_index, "w")
 
-    date1, time1, date2, time2 = commit_datetimes.replace('"', "").split(" ")
-
     board1_info = getBoardData(board1_path)
     board2_info = getBoardData(board2_path)
 
     board_title = board1_info.get("title")
-    board_company = board1_info.get("company")
 
-    # ======
+    index_values = index_page_values(output_dir1, output_dir2, commit_datetimes, board1_info, board2_info)
 
-    thickness1 = board1_info.get("thickness")
-    drawings1 = board1_info.get("drawings")
-    tracks1 = board1_info.get("tracks")
-    zones1 = board1_info.get("zones")
-    modules1 = board1_info.get("modules")
-    nets1 = board1_info.get("nets")
+    index_html.write(render_index_header(index_values))
 
-    # ======
-
-    thickness2 = board2_info.get("thickness")
-    drawings2 = board2_info.get("drawings")
-    tracks2 = board2_info.get("tracks")
-    zones2 = board2_info.get("zones")
-    modules2 = board2_info.get("modules")
-    nets2 = board2_info.get("nets")
-
-    index_header = custom_page.index_header.format(
-        board_title=board_title,
-        board_company=board_company,
-        date1=date1,
-        date2=date2,
-        time1=time1,
-        time2=time2,
-        hash1=output_dir1,
-        hash2=output_dir2,
-        thickness1=thickness1,
-        thickness2=thickness2,
-        drawings1=drawings1,
-        drawings2=drawings2,
-        tracks1=tracks1,
-        tracks2=tracks2,
-        zones1=zones1,
-        zones2=zones2,
-        modules1=modules1,
-        modules2=modules2,
-        nets1=nets1,
-        nets2=nets2,
-    )
-
-    index_html.write(index_header)
+    # Kept alive for live_assets mode so the webserver can re-render pages from
+    # the current templates without re-plotting. Filled in as the loop runs.
+    live_page_data = {
+        "index": index_values,
+        "gallery_items": [],
+        "triptych": {},
+    }
 
     source_dir = os.path.join(settings.output_dir, output_dir1)
     triptych_dir = os.path.join(settings.output_dir, "web", "triptych")
@@ -565,16 +577,19 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
         triptych_html = file_name + ".html"
         triptych_html_path = os.path.join(triptych_dir, triptych_html)
 
-        index_gallery_item = custom_page.index_gallery_item.format(
-            hash1=output_dir1,
-            hash2=output_dir2,
-            layer_name=layer_name,
-            filename_svg=f.replace(" ", "%20"),
-            triptych_html=triptych_html,
-            layer_class=html_class_from_layer_id(layer_id),
-        )
+        gallery_values = {
+            "hash1": output_dir1,
+            "hash2": output_dir2,
+            "layer_name": layer_name,
+            "filename_svg": f.replace(" ", "%20"),
+            "triptych_html": triptych_html,
+            "layer_class": html_class_from_layer_id(layer_id),
+        }
+
+        index_gallery_item = custom_page.index_gallery_item.format(**gallery_values)
 
         index_html.write(index_gallery_item)
+        live_page_data["gallery_items"].append(gallery_values)
 
         with open(triptych_html_path, "w") as triptych_out_html:
 
@@ -583,18 +598,20 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
             else:
                 n = i+1
 
-            triptych_data = custom_page.triptych_html.format(
-                hash1=output_dir1,
-                hash2=output_dir2,
-                layer_name=layer_name,
-                filename_svg=f,
-                layer_class=html_class_from_layer_id(layer_id),
-                previous_page=triptych_htmls[i-1],
-                next_page=triptych_htmls[n],
-                index=i+1,
-                homepage="../../../web/",
-                board_title=board_title,
-            )
+            triptych_values = {
+                "hash1": output_dir1,
+                "hash2": output_dir2,
+                "layer_name": layer_name,
+                "filename_svg": f,
+                "layer_class": html_class_from_layer_id(layer_id),
+                "previous_page": triptych_htmls[i-1],
+                "next_page": triptych_htmls[n],
+                "index": i+1,
+                "homepage": "../../../web/",
+                "board_title": board_title,
+            }
+
+            triptych_data = custom_page.triptych_html.format(**triptych_values)
 
             triptych_out_html.write(triptych_data)
 
@@ -609,7 +626,47 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
 
             triptych_out_html.write(processed)
 
+            live_page_data["triptych"][triptych_html] = {
+                "values": triptych_values,
+                "diff_html": processed,
+            }
+
     index_html.write(custom_page.index_footer)
+
+    global live_pages
+    live_pages = live_page_data
+
+
+def render_live_index():
+    """Rebuild index.html from the current templates using the stashed page data."""
+
+    if live_pages is None:
+        return None
+
+    values = live_pages["index"]
+
+    parts = [render_index_header(values)]
+
+    for gallery_values in live_pages["gallery_items"]:
+        parts.append(custom_page.index_gallery_item.format(**gallery_values))
+
+    parts.append(custom_page.index_footer)
+
+    return "".join(parts)
+
+
+def render_live_triptych(page_name):
+    """Rebuild one triptych page from the current templates, or None if unknown."""
+
+    if live_pages is None:
+        return None
+
+    page = live_pages["triptych"].get(page_name)
+
+    if page is None:
+        return None
+
+    return custom_page.triptych_html.format(**page["values"]) + page["diff_html"]
 
 
 def process_diff(diff_text, mod):
@@ -755,6 +812,75 @@ class WebServerHandler(http.server.SimpleHTTPRequestHandler):
             **kwargs
         )
 
+    def live_output_path(self, translated):
+        """Return the path relative to the output root, using POSIX separators."""
+
+        root = os.path.realpath(settings.output_dir)
+        real_path = os.path.realpath(translated)
+
+        if not real_path.startswith(root + os.sep):
+            return None
+
+        return os.path.relpath(real_path, root).replace(os.sep, "/")
+
+    def translate_path(self, path):
+        translated = super().translate_path(path)
+
+        if not settings.live_assets:
+            return translated
+
+        # Pick up template edits before anything below renders a page.
+        custom_page.reload_templates()
+
+        rel_path = self.live_output_path(translated)
+
+        if rel_path in live_asset_paths:
+            asset_path = os.path.join(assets_folder, live_asset_paths[rel_path])
+
+            if os.path.isfile(asset_path):
+                return asset_path
+
+        return translated
+
+    def send_head(self):
+        if settings.live_assets:
+            rendered = self.live_page_body()
+
+            if rendered is not None:
+                return self.send_rendered(rendered)
+
+        return super().send_head()
+
+    def live_page_body(self):
+        """Render index/triptych HTML from the current templates, or None."""
+
+        rel_path = self.live_output_path(super().translate_path(self.path))
+
+        if rel_path == "web/index.html":
+            # Pick up template edits before rendering this page.
+            custom_page.reload_templates()
+            return render_live_index()
+
+        if rel_path and rel_path.startswith("web/triptych/") and rel_path.endswith(".html"):
+            custom_page.reload_templates()
+            return render_live_triptych(os.path.basename(rel_path))
+
+        return None
+
+    def send_rendered(self, text):
+        """Serve in-memory HTML with no caching so template edits always show."""
+
+        body = text.encode("utf-8")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        # do_GET() copies this file object to the response; HEAD skips the body.
+        return io.BytesIO(body)
+
     def log_message(self, format, *args):
         return
 
@@ -815,6 +941,13 @@ def parse_cli_args():
     parser.add_argument(
         "-n", "--numbers", action="store_true", help="Remove layer names from files, use the id only."
     )
+    parser.add_argument(
+        "--live-assets",
+        "--dev",
+        action="store_true",
+        dest="live_assets",
+        help="Serve assets and re-render pages from kidiff/assets/ while the webserver runs",
+    )
     args = parser.parse_args()
 
     if args.verbose >= 3:
@@ -832,6 +965,12 @@ if __name__ == "__main__":
 
     if args.verbose:
         settings.verbose = args.verbose
+
+    if args.live_assets:
+        settings.live_assets = True
+
+        if args.webserver_disable:
+            print("WARNING: --live-assets has no effect with -w (webserver disabled)")
 
     if args.kicad_pcb is None:
         kicad_pcb_path, kicad_project_path, board_filename = launch_filepicker()
