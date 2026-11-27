@@ -8,22 +8,20 @@ The flow mirrors a real user session:
 * edit an asset and a template and confirm the running server picks it up
   without regenerating anything.
 
-Plotting needs KiCad, so the whole module is skipped when the plotting tools
-are missing. Playwright is also optional; tests that need a browser are gated.
+Plotting needs KiCad, so the module is skipped when the plotting tools are
+missing. Playwright is also optional; tests that need a browser are gated.
 
-These tests are marked ``slow`` and are deselected by default so plain
-``pytest`` stays fast; run them with ``python3 -m pytest --slow``.
+See ``tests/conftest.py`` for the shared ``git_repo`` fixture and marks.
 """
 
 import os
-import shutil
-import subprocess
 import time
 import urllib.parse
 
 import pytest
 
 import system_helpers as helpers
+from conftest import SYSTEM_MARKS
 
 
 playwright_api = pytest.importorskip(
@@ -34,59 +32,7 @@ playwright_api = pytest.importorskip(
 
 KICAD_CLI = helpers.find_kicad_cli()
 
-pytestmark = [
-    pytest.mark.slow,
-    pytest.mark.skipif(
-        not helpers.REQUIRES_PCB_PLOT or not helpers.REQUIRES_SCH_PLOT,
-        reason="KiCad plotting tools (pcbnew / kicad-cli) are not available",
-    ),
-]
-
-
-def git(*args, cwd):
-    result = subprocess.run(
-        ["git"] + list(args),
-        cwd=str(cwd),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
-
-
-@pytest.fixture
-def git_repo(tmp_path):
-    """Two-commit git repo built from the v1/v2 fixtures.
-
-    Returns the working copy path, the board path relative to it, and both
-    commit hashes.
-    """
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-
-    git("init", "-q", "-b", "main", cwd=repo)
-    git("config", "user.email", "test@example.com", cwd=repo)
-    git("config", "user.name", "kidiff test", cwd=repo)
-
-    project = repo / "project"
-    project.mkdir()
-
-    for name in os.listdir(os.path.join(helpers.FIXTURES_DIR, "v1")):
-        shutil.copy(os.path.join(helpers.FIXTURES_DIR, "v1", name), project / name)
-
-    git("add", "-A", cwd=repo)
-    git("commit", "-q", "-m", "revision one", cwd=repo)
-    rev1 = git("rev-parse", "HEAD", cwd=repo)
-
-    for name in os.listdir(os.path.join(helpers.FIXTURES_DIR, "v2")):
-        shutil.copy(os.path.join(helpers.FIXTURES_DIR, "v2", name), project / name)
-
-    git("add", "-A", cwd=repo)
-    git("commit", "-q", "-m", "revision two", cwd=repo)
-    rev2 = git("rev-parse", "HEAD", cwd=repo)
-
-    return repo, "project/board.kicad_pcb", rev1, rev2
+pytestmark = SYSTEM_MARKS
 
 
 MARKERS = (

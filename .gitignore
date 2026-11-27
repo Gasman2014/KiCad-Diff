@@ -1,3 +1,4 @@
 
 *.pyc
 .vscode/
+tests/cache/

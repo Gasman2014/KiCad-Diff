@@ -24,6 +24,44 @@ FIXTURES_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fixtur
 # touching the real working-copy assets.
 LIVE_ASSET_NAMES = ("style.css", "triptych.css", "triptych.js", "favicon.ico")
 
+# The triptych page loads svg-pan-zoom from a CDN; the zoom UI needs it.
+SVG_PAN_ZOOM_URL = "https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.1/dist/svg-pan-zoom.min.js"
+
+# On-disk cache so repeated runs (and offline CI) do not re-fetch the library.
+# Gitignored; see tests/.gitignore.
+CACHE_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cache")
+SVG_PAN_ZOOM_CACHE = os.path.join(CACHE_DIR, "svg-pan-zoom-3.6.1.min.js")
+
+
+def load_svg_pan_zoom():
+    """Return the svg-pan-zoom source, cached on disk under tests/cache.
+
+    The file is downloaded once and reused on later runs, so the zoom tests
+    keep working without network access after the first warm-up. Only a file
+    that is missing or does not look like svg-pan-zoom is re-fetched.
+    """
+
+    if os.path.exists(SVG_PAN_ZOOM_CACHE):
+        with open(SVG_PAN_ZOOM_CACHE, "r", encoding="utf-8") as handle:
+            cached = handle.read()
+
+        if "svgPanZoom" in cached:
+            return cached
+
+    import urllib.request
+
+    with urllib.request.urlopen(SVG_PAN_ZOOM_URL, timeout=30) as response:
+        source = response.read().decode("utf-8")
+
+    if "svgPanZoom" not in source:
+        raise RuntimeError("unexpected svg-pan-zoom payload")
+
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(SVG_PAN_ZOOM_CACHE, "w", encoding="utf-8") as handle:
+        handle.write(source)
+
+    return source
+
 
 def find_kicad_cli():
     for candidate in (
