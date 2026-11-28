@@ -6,42 +6,6 @@ var pan_zoom_hash1;
 var pan_zoom_hash2;
 
 
-function toFixed(value, precision)
-{
-    var power = Math.pow(10, precision || 0);
-    return String(Math.round(value * power) / power);
-}
-
-function log_pan_zoom_state(label, pan_zoom_object)
-{
-    if (!pan_zoom_object) {
-        console.log("[kidiff fit] " + label, "pan_zoom_object is null");
-        return;
-    }
-
-    var sizes = pan_zoom_object.getSizes();
-    var svg = document.getElementById('svg-compo-diff');
-    var rect = svg.getBoundingClientRect();
-    var style = window.getComputedStyle(svg);
-
-    console.log("[kidiff fit] " + label, {
-        width: sizes.width,
-        height: sizes.height,
-        viewBox: sizes.viewBox,
-        relativeZoom: pan_zoom_object.getZoom(),
-        absoluteZoom: sizes.realZoom,
-        computedFitScale: Math.min(
-            sizes.width / sizes.viewBox.width,
-            sizes.height / sizes.viewBox.height
-        ),
-        pan: pan_zoom_object.getPan(),
-        svgRect: {width: rect.width, height: rect.height},
-        display: style.display,
-        visibility: style.visibility
-    });
-}
-
-var content_bounds_cache = {};
 var FIT_MARGIN = 0.98;
 
 function valid_rect(rect)
@@ -73,63 +37,6 @@ function rect_union(a, b)
     return {x: x1, y: y1, width: x2 - x1, height: y2 - y1};
 }
 
-function get_svg_view_box(svg)
-{
-    var view_box = svg.viewBox && svg.viewBox.baseVal;
-
-    if (view_box && view_box.width > 0 && view_box.height > 0) {
-        return {
-            x: view_box.x,
-            y: view_box.y,
-            width: view_box.width,
-            height: view_box.height
-        };
-    }
-
-    var width = parseFloat(svg.getAttribute("width"));
-    var height = parseFloat(svg.getAttribute("height"));
-
-    if (isFinite(width) && isFinite(height) && width > 0 && height > 0) {
-        return {x: 0, y: 0, width: width, height: height};
-    }
-
-    return null;
-}
-
-function get_svg_content_bounds(svg)
-{
-    var bounds = null;
-
-    try {
-        bounds = svg.getBBox();
-    } catch (error) {
-        bounds = null;
-    }
-
-    // Some browsers do not expose getBBox() on the root SVG element.
-    if (!valid_rect(bounds)) {
-        var groups = svg.getElementsByTagName("g");
-
-        for (var i = 0; i < groups.length; i++) {
-            try {
-                bounds = rect_union(bounds, groups[i].getBBox());
-            } catch (error) {
-                // Ignore groups that cannot be measured.
-            }
-        }
-    }
-
-    if (!valid_rect(bounds)) {
-        return null;
-    }
-
-    return {
-        x: bounds.x,
-        y: bounds.y,
-        width: bounds.width,
-        height: bounds.height
-    };
-}
 
 function get_image_href(image)
 {
@@ -159,50 +66,15 @@ function get_image_element_box(image)
     return null;
 }
 
-function map_source_rect_to_image_rect(source_rect, source_view_box, image_box)
+var svg_aspect_cache = {};
+
+function get_svg_aspect_ratio(url)
 {
-    // The <image> element uses the default preserveAspectRatio="xMidYMid meet".
-    var scale = Math.min(
-        image_box.width / source_view_box.width,
-        image_box.height / source_view_box.height
-    );
-
-    var offset_x = image_box.x
-        + (image_box.width - source_view_box.width * scale) / 2
-        - source_view_box.x * scale;
-    var offset_y = image_box.y
-        + (image_box.height - source_view_box.height * scale) / 2
-        - source_view_box.y * scale;
-
-    return {
-        x: offset_x + source_rect.x * scale,
-        y: offset_y + source_rect.y * scale,
-        width: source_rect.width * scale,
-        height: source_rect.height * scale
-    };
-}
-
-function get_image_content_bounds(image)
-{
-    var href = get_image_href(image);
-
-    if (!href) {
-        return Promise.resolve(null);
-    }
-
-    var url = new URL(href, window.location.href).href;
-    var image_box = get_image_element_box(image);
-
-    if (!valid_rect(image_box)) {
-        return Promise.resolve(null);
-    }
-
-    if (content_bounds_cache[url]) {
-        return Promise.resolve(map_source_rect_to_image_rect(
-            content_bounds_cache[url].source_bounds,
-            content_bounds_cache[url].source_view_box,
-            image_box
-        ));
+    // The SVGs are cropped to their content at plot time, so their own aspect
+    // ratio is the content aspect ratio. Read just the root viewBox; no DOM
+    // import or getBBox needed.
+    if (url in svg_aspect_cache) {
+        return Promise.resolve(svg_aspect_cache[url]);
     }
 
     return fetch(url, {credentials: "same-origin"})
@@ -214,49 +86,63 @@ function get_image_content_bounds(image)
             return response.text();
         })
         .then(function(text) {
-            var document_parser = new DOMParser();
-            var svg_document = document_parser.parseFromString(text, "image/svg+xml");
+            var match = /<svg\b[^>]*?\bviewBox="\s*([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)/.exec(text);
 
-            if (svg_document.querySelector("parsererror")) {
-                throw new Error("Could not parse " + url);
+            if (!match) {
+                return null;
             }
 
-            var source_svg = svg_document.documentElement;
-            var source_view_box = get_svg_view_box(source_svg);
+            var width = parseFloat(match[3]);
+            var height = parseFloat(match[4]);
 
-            var holder = document.createElement("div");
-            holder.style.cssText = "position:absolute;left:-100000px;top:-100000px;"
-                + "width:1px;height:1px;overflow:hidden;visibility:hidden;";
-            document.body.appendChild(holder);
-
-            try {
-                var live_svg = document.importNode(source_svg, true);
-                holder.appendChild(live_svg);
-
-                var source_bounds = get_svg_content_bounds(live_svg);
-
-                if (!source_view_box) {
-                    source_view_box = get_svg_view_box(live_svg);
-                }
-
-                if (!valid_rect(source_bounds) || !source_view_box) {
-                    return null;
-                }
-
-                content_bounds_cache[url] = {
-                    source_bounds: source_bounds,
-                    source_view_box: source_view_box
-                };
-
-                return map_source_rect_to_image_rect(
-                    source_bounds,
-                    source_view_box,
-                    image_box
-                );
-            } finally {
-                holder.remove();
+            if (!(width > 0 && height > 0)) {
+                return null;
             }
+
+            svg_aspect_cache[url] = width / height;
+            return svg_aspect_cache[url];
         });
+}
+
+function map_aspect_to_image_rect(aspect_ratio, image_box)
+{
+    // The <image> element uses preserveAspectRatio="xMidYMid meet": the drawing
+    // is scaled to fit the element box and centred, leaving letterbox bars.
+    var width = image_box.width;
+    var height = width / aspect_ratio;
+
+    if (height > image_box.height) {
+        height = image_box.height;
+        width = height * aspect_ratio;
+    }
+
+    return {
+        x: image_box.x + (image_box.width - width) / 2,
+        y: image_box.y + (image_box.height - height) / 2,
+        width: width,
+        height: height
+    };
+}
+
+function get_image_content_bounds(image)
+{
+    var href = get_image_href(image);
+    var image_box = get_image_element_box(image);
+
+    if (!href || !valid_rect(image_box)) {
+        return Promise.resolve(null);
+    }
+
+    var url = new URL(href, window.location.href).href;
+
+    return get_svg_aspect_ratio(url).then(function(aspect_ratio) {
+        if (!aspect_ratio) {
+            // No cropped viewBox to read; fall back to the element box.
+            return image_box;
+        }
+
+        return map_aspect_to_image_rect(aspect_ratio, image_box);
+    });
 }
 
 function get_images_content_bounds(images)
@@ -307,24 +193,17 @@ function fit_to_content(pan_zoom_object, images)
         var original_zoom = current_absolute_zoom / current_relative_zoom;
         var relative_zoom = scale / original_zoom;
 
-        console.log("[kidiff fit] content bounds", {
-            content: content_bounds,
-            viewport: {width: viewport_width, height: viewport_height},
-            scale: scale,
-            relativeZoom: relative_zoom
-        });
-
         pan_zoom_object.zoom(relative_zoom);
 
-        // zoom() may clamp the requested level. Use the resulting scale so the
-        // content is still centred correctly.
-        var actual_scale = pan_zoom_object.getSizes().realZoom;
-        var pan_x = (viewport_width - content_bounds.width * actual_scale) / 2
-            - content_bounds.x * actual_scale;
-        var pan_y = (viewport_height - content_bounds.height * actual_scale) / 2
-            - content_bounds.y * actual_scale;
+    // zoom() may clamp the requested level. Use the resulting scale so the
+    // content is still centred correctly.
+    var actual_scale = pan_zoom_object.getSizes().realZoom;
+    var pan_x = (viewport_width - content_bounds.width * actual_scale) / 2
+        - content_bounds.x * actual_scale;
+    var pan_y = (viewport_height - content_bounds.height * actual_scale) / 2
+        - content_bounds.y * actual_scale;
 
-        pan_zoom_object.pan({x: pan_x, y: pan_y});
+    pan_zoom_object.pan({x: pan_x, y: pan_y});
     });
 }
 
@@ -366,8 +245,6 @@ function save_svg_pan_zoom_settings(pan_zoom_oject, cname_base)
     height = pan_zoom_oject.getSizes().height;
     zoom   = pan_zoom_oject.getSizes().realZoom;
 
-    // console.log(toFixed(width, 2), toFixed(height, 2), toFixed(zoom, 2), toFixed(panx, 2), toFixed(pany, 2));
-
     setCookie(cname_base + "_panx",   panx,   1);
     setCookie(cname_base + "_pany",   pany,   1);
     setCookie(cname_base + "_width",  width,  1);
@@ -385,32 +262,16 @@ function retrieve_svg_pan_zoom_settings(pan_zoom_oject, cname_base)
     height = getCookie(cname_base + "_height");
     zoom   = getCookie(cname_base + "_zoom");
 
-    // console.log(toFixed(width, 2), toFixed(height, 2), toFixed(zoom, 2), toFixed(panx, 2), toFixed(pany, 2));
-
-    if (panx === undefined || panx === null) {
-        panx = pan_zoom_oject.getPan().x;
+    // No saved view: leave the current state alone and report that nothing was
+    // restored, so the caller can fit to content instead.
+    if (!panx || !pany || !zoom) {
+        return false;
     }
 
-    if (pany === undefined || panx === null) {
-        pany = pan_zoom_oject.getPan().y;
-    }
+    pan_zoom_oject.zoom(parseFloat(zoom));
+    pan_zoom_oject.pan({x: parseFloat(panx), y: parseFloat(pany)});
 
-    if (width === undefined || panx === null) {
-        width = pan_zoom_oject.getSizes().width;
-    }
-
-    if (height === undefined || panx === null) {
-        height = pan_zoom_oject.getSizes().height;
-    }
-
-    if (zoom === undefined || panx === null) {
-        zoom = pan_zoom_oject.getSizes().realZoom;
-    }
-
-    pan_zoom_oject.zoom(zoom);
-    pan_zoom_oject.pan({x: panx, y: pany});
-
-    return {panx, pany, width, height, zoom}
+    return true;
 }
 
 window.onkeydown = function(e)
@@ -487,7 +348,9 @@ window.onload = function()
             zoomEnabled: true,
             controlIconsEnabled: false,
             //center: true,
-            minZoom: 1,
+            // Allow fitting the whole (cropped) content, which can be smaller
+            // than the viewport.
+            minZoom: 0.1,
             maxZoom: 20,
             zoomScaleSensitivity: 0.1,
             fit: false,
@@ -518,27 +381,19 @@ window.onload = function()
         }
     );
 
-    log_pan_zoom_state("initialized", pan_zoom_diff);
-
     document.getElementById('diff-fit').addEventListener(
         'click', function(ev) {
             ev.preventDefault();
 
-            log_pan_zoom_state("before fit", pan_zoom_diff);
-
             var images = document.querySelectorAll('#svg-compo-diff image');
 
-            fit_to_content(pan_zoom_diff, images)
-                .then(function() {
-                    log_pan_zoom_state("after content fit", pan_zoom_diff);
-                })
-                .catch(function(error) {
-                    console.error("[kidiff fit] failed", error);
-                });
+            fit_to_content(pan_zoom_diff, images).catch(function(error) {
+                console.error("[kidiff fit] failed", error);
+            });
         }
     );
 
-    retrieve_svg_pan_zoom_settings(pan_zoom_diff, "pan_zoom_diff");
+    var diff_saved = retrieve_svg_pan_zoom_settings(pan_zoom_diff, "pan_zoom_diff");
 
     pan_zoom_diff.setOnZoom(function(level)
     {
@@ -658,7 +513,19 @@ window.onload = function()
     document.getElementById('hash1_image').style.visibility = "visible";
     document.getElementById('hash2_image').style.visibility = "visible";
 
-    log_pan_zoom_state("visible", pan_zoom_diff);
+    // Default every view to fit its content (the SVGs are cropped to content at
+    // plot time). A saved pan/zoom cookie wins, so returning users keep their view.
+    // The diff view has no viewBox of its own, so fit() cannot help; measure the
+    // layer images instead.
+    if (!diff_saved) {
+        fit_to_content(pan_zoom_diff, document.querySelectorAll('#svg-compo-diff image'))
+            .catch(function(error) {
+                console.error("[kidiff fit] default fit failed", error);
+            });
+    }
+
+    // The side-by-side panes have no viewBox of their own either, so there is
+    // nothing to fit; their saved pan/zoom (restored above) is all they need.
 
 };
 

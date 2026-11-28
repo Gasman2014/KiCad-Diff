@@ -12,7 +12,7 @@
   - `-a REV1 -b REV2` select revisions explicitly
   - `-s git|svn|fossil` force an SCM
   - `-g` use the GUI commit picker
-  - `-f` plot the whole PCB page frame
+  - `-f` plot the whole PCB page frame (also disables the default crop-to-content)
   - `-n` use layer IDs only in SVG filenames
   - `-l` list commits and exit
   - `-r` remove the output directory before generating
@@ -35,7 +35,7 @@
 ## Architecture
 
 - `kidiff/kidiff.py` is the CLI/GUI entry point. It detects the SCM, extracts two revisions, exports SVGs, writes `web/index.html` and `web/triptych/*.html`, and optionally serves the output.
-- `kidiff/plot_kicad_pcb.py` uses KiCad's `pcbnew` Python API to plot PCB layers to SVG. It writes `pcb/*.svg` under each revision directory and intentionally plots `Edge_Cuts` into every layer SVG.
+- `kidiff/plot_kicad_pcb.py` uses KiCad's `pcbnew` Python API to plot PCB layers to SVG. It writes `pcb/*.svg` under each revision directory and intentionally plots `Edge_Cuts` into every layer SVG. By default each SVG's `viewBox` is cropped to the union of its layer items and `Edge_Cuts` (plus a small mm margin); `-f/--frame` or `--no-crop` keeps the full page viewBox. Schematic SVGs are not cropped (they come from `kicad-cli`).
 - `kidiff/scms/` contains the SCM adapters. `generic.scm` defines the interface; `git.py`, `svn.py`, and `fossil.py` implement `get_boards`, `get_pages`, `get_artefacts`, and `split_repo_path` as static methods.
 - `kidiff/settings.py` holds process-wide settings (`verbose`, `output_dir`, tool paths) and the `run_cmd()` helper. `sch_plot_prog` is resolved with `shutil.which("kicad-cli")` at import time.
 - `kidiff/assets/` contains HTML/CSS/JS assets. `html_data.py` reads the HTML templates at import time; `generate_assets()` copies `style.css`, `triptych.css`, `triptych.js`, and `favicon.ico` into the output tree. Triptych pages link `triptych.js` from the bottom of the page.

@@ -39,7 +39,154 @@ else:
     extra_version_str = ""
 
 
-def processBoard(board_path, plot_dir, quiet=1, verbose=0, plot_frame=0, id_only=0):
+def item_layers(item):
+    """Return the layer ids an item belongs to (LayerSet if present)."""
+
+    try:
+        layer_set = item.GetLayerSet()
+        ids = [layer_id for layer_id in layer_set.Seq()]
+        if ids:
+            return ids
+    except Exception:
+        pass
+
+    return [item.GetLayer()]
+
+
+def board_item_layers(board):
+    """Yield (item, layer_ids) for everything that can be plotted on a layer."""
+
+    collections = (
+        "GetFootprints",
+        "GetTracks",
+        "GetDrawings",
+    )
+
+    for name in collections:
+        getter = getattr(board, name, None)
+
+        if getter is None:
+            continue
+
+        for item in getter():
+            yield item, item_layers(item)
+
+
+def content_bounds_nm(board):
+    """Union bounding box (in nm) of all drawable items, keyed by layer id.
+
+    Returns a dict mapping layer id to (x, y, width, height). Layers without
+    items are absent. This is the geometry that ends up in the SVG, so it is
+    what the plot should be cropped to.
+    """
+
+    bounds = {}
+
+    for item, layer_ids in board_item_layers(board):
+        try:
+            bbox = item.GetBoundingBox()
+        except Exception:
+            continue
+
+        x = bbox.GetX()
+        y = bbox.GetY()
+        right = bbox.GetRight()
+        bottom = bbox.GetBottom()
+
+        for layer_id in layer_ids:
+            current = bounds.get(layer_id)
+
+            if current is None:
+                bounds[layer_id] = [x, y, right, bottom]
+            else:
+                current[0] = min(current[0], x)
+                current[1] = min(current[1], y)
+                current[2] = max(current[2], right)
+                current[3] = max(current[3], bottom)
+
+    return bounds
+
+
+ROOT_SVG_RE = re.compile(r"<svg\b[^>]*>", re.DOTALL)
+SVG_ATTR_RE = re.compile(r'\b(width|height|viewBox)="[^"]*"', re.DOTALL)
+
+
+def crop_svg_to_view_box(svg_path, view_box):
+    """Rewrite an SVG's root width/height/viewBox to the given (x, y, w, h) box.
+
+    ``view_box`` is in millimetres, matching KiCad's SVG user units. The
+    physical ``width``/``height`` attributes are dropped so the SVG scales to
+    its container, and only the first (root) ``<svg>`` tag is touched.
+    """
+
+    with open(svg_path, "r", encoding="utf-8") as handle:
+        content = handle.read()
+
+    match = ROOT_SVG_RE.search(content)
+
+    if not match:
+        return False
+
+    root = match.group(0)
+
+    # Strip the old size attributes from the root tag, then add the new viewBox.
+    stripped = SVG_ATTR_RE.sub("", root)
+    x, y, width, height = view_box
+    new_root = stripped[:-1].rstrip() + ' viewBox="{:.5f} {:.5f} {:.5f} {:.5f}">'.format(
+        x, y, width, height
+    )
+
+    content = content[:match.start()] + new_root + content[match.end():]
+
+    with open(svg_path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+    return True
+
+
+def union_layer_bounds(layer_bounds, layer_id):
+    """Union a layer's own bounds with Edge_Cuts (drawn into every layer SVG)."""
+
+    rects = [layer_bounds[lid] for lid in (layer_id, pn.Edge_Cuts) if lid in layer_bounds]
+
+    if not rects:
+        return None
+
+    x = min(rect[0] for rect in rects)
+    y = min(rect[1] for rect in rects)
+    right = max(rect[2] for rect in rects)
+    bottom = max(rect[3] for rect in rects)
+
+    return (x, y, right, bottom)
+
+
+def content_view_box_mm(layer_bounds_nm, margin, min_margin_mm=10.0):
+    """Turn a layer bbox in nm into a (x, y, w, h) view box in mm with margin.
+
+    Each axis gets ``max(margin * size, min_margin_mm)`` of padding so very
+    small or very thin layers still have room around them.
+    """
+
+    x, y, right, bottom = layer_bounds_nm
+
+    width = pn.ToMM(right - x)
+    height = pn.ToMM(bottom - y)
+
+    if width <= 0 or height <= 0:
+        return None
+
+    pad_x = max(width * margin, min_margin_mm)
+    pad_y = max(height * margin, min_margin_mm)
+
+    return (
+        pn.ToMM(x) - pad_x,
+        pn.ToMM(y) - pad_y,
+        width + 2 * pad_x,
+        height + 2 * pad_y,
+    )
+
+
+def processBoard(board_path, plot_dir, quiet=1, verbose=0, plot_frame=0, id_only=0, crop_to_content=1, margin=0.02):
     """Load board and initialize plot controller"""
 
     if plot_dir != "./":
@@ -142,6 +289,11 @@ def processBoard(board_path, plot_dir, quiet=1, verbose=0, plot_frame=0, id_only
     # WORKAROUND: Duplicate last item since it is not being created
     layer_ids = layer_ids + [layer_ids[-1]]
 
+    layer_bounds = {}
+
+    if crop_to_content and not plot_frame:
+        layer_bounds = content_bounds_nm(board)
+
     for i, layer_id in enumerate(layer_ids):
 
         layer_name = board.GetLayerName(layer_id).replace(".", "_")
@@ -164,6 +316,16 @@ def processBoard(board_path, plot_dir, quiet=1, verbose=0, plot_frame=0, id_only
         pctl.PlotLayer()
 
         pctl.ClosePlot()
+
+        if layer_bounds:
+            layer_rect = union_layer_bounds(layer_bounds, layer_id)
+            plot_file = pctl.GetPlotFileName()
+
+            if layer_rect is not None:
+                view_box = content_view_box_mm(layer_rect, margin)
+
+                if view_box is not None:
+                    crop_svg_to_view_box(plot_file, view_box)
 
         # WORKAROUND: Hide duplicated print since it is duplicated
         if (not quiet) and (i < len(layer_ids)-1):
@@ -220,6 +382,12 @@ def parse_cli_args():
         "-f", "--frame", action="store_true", help="Plot whole page frame, default is just the board"
     )
     parser.add_argument(
+        "--no-crop",
+        action="store_true",
+        dest="no_crop",
+        help="Do not crop the SVG viewBox to the drawn content (use the full page)",
+    )
+    parser.add_argument(
         "-n", "--numbers", action="store_true", help="Remove layer names from files, use the id only."
     )
     parser.add_argument("kicad_pcb", nargs=1, help="Kicad PCB")
@@ -256,4 +424,4 @@ if __name__ == "__main__":
         print("Patch version:", version_patch)
         print("Extra version:", extra_version_str)
 
-    processBoard(board_path, plot_dir, args.quiet, args.verbose, args.frame, args.numbers)
+    processBoard(board_path, plot_dir, args.quiet, args.verbose, args.frame, args.numbers, crop_to_content=not args.no_crop)
