@@ -35,7 +35,7 @@
 ## Architecture
 
 - `kidiff/kidiff.py` is the CLI/GUI entry point. It detects the SCM, extracts two revisions, exports SVGs, writes `web/index.html` and `web/triptych/*.html`, and optionally serves the output.
-- `kidiff/plot_kicad_pcb.py` uses KiCad's `pcbnew` Python API to plot PCB layers to SVG. It writes `pcb/*.svg` under each revision directory and intentionally plots `Edge_Cuts` into every layer SVG. By default each SVG's `viewBox` is cropped to the union of its layer items and `Edge_Cuts` (plus a small mm margin); `-f/--frame` or `--no-crop` keeps the full page viewBox. Schematic SVGs are not cropped (they come from `kicad-cli`).
+- `kidiff/plot_kicad_pcb.py` uses KiCad's `pcbnew` Python API to plot PCB layers to SVG. It writes `pcb/*.svg` under each revision directory and intentionally plots `Edge_Cuts` into every layer SVG. By default each SVG's `viewBox` is cropped to the union of its layer items and `Edge_Cuts` (plus a small mm margin); `-f/--frame` or `--no-crop` keeps the full page viewBox. Schematic SVGs are not cropped (they come from `kicad-cli`). Every SVG root is stamped `data-kidiff-view="cropped"|"page"` by the plotter (`plot_kicad_pcb.set_svg_view_flag`) or, for schematics, by `kidiff.tag_svg_view`; empty layers have nothing to crop to and stay `page`.
 - `kidiff/scms/` contains the SCM adapters. `generic.scm` defines the interface; `git.py`, `svn.py`, and `fossil.py` implement `get_boards`, `get_pages`, `get_artefacts`, and `split_repo_path` as static methods.
 - `kidiff/settings.py` holds process-wide settings (`verbose`, `output_dir`, tool paths) and the `run_cmd()` helper. `sch_plot_prog` is resolved with `shutil.which("kicad-cli")` at import time.
 - `kidiff/assets/` contains HTML/CSS/JS assets. `html_data.py` reads the HTML templates at import time; `generate_assets()` copies `style.css`, `triptych.css`, `triptych.js`, and `favicon.ico` into the output tree. Triptych pages link `triptych.js` from the bottom of the page.
@@ -45,7 +45,7 @@
   - `web/`, `web/triptych/`
   - `diff.txt`
 - The webserver root is `settings.output_dir`.
-- Triptych pages use `svg-pan-zoom`; the combined diff overlays the `hash1` and `hash2` SVG images and persists pan/zoom state in cookies.
+- Triptych pages use `svg-pan-zoom`; the combined diff overlays the `hash1` and `hash2` SVG images and persists pan/zoom state in cookies. The diff pane has no `viewBox` of its own, so fitting uses `fit_to_content()` (reads each cropped SVG's root `viewBox`, derives the aspect, and letterboxes it into the `<image>` box). "Zoom to contents" and the default fit are disabled when a layer SVG keeps a full-page viewBox (`-f`/`--no-crop`), because the board bounds are then unknown. The frontend decides this from the `data-kidiff-view` attribute stamped by the plotter; a missing flag (older output) is treated as cropped, not guessed from the page size.
 - The GUI is wxPython/wxGlade-based. `kidiff_wxglade.py` is generated from `kidiff_wxglade.wxg`; prefer editing the `.wxg` when changing the GUI.
 
 ## Conventions

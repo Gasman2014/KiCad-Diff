@@ -7,6 +7,9 @@ the drawing. Skipped without KiCad or Playwright.
 See ``tests/conftest.py`` for the shared ``git_repo`` fixture and marks.
 """
 
+import glob
+import os
+import re
 import urllib.parse
 
 import pytest
@@ -74,8 +77,10 @@ def test_zoom_to_content_fits_viewport(git_repo, zoom_page, tmp_path):
         zoom_page.goto(url)
         zoom_page.wait_for_load_state("load")
 
-        triptych_href = zoom_page.locator("a[href$='.html']").first.get_attribute("href")
-        zoom_page.goto(urllib.parse.urljoin(url, triptych_href))
+        # Pick a PCB layer page: PCB SVGs are cropped to content, schematic ones
+        # are not (so their fit button is disabled).
+        pcb_href = _pcb_layer_href(zoom_page)
+        zoom_page.goto(urllib.parse.urljoin(url, pcb_href))
         zoom_page.wait_for_load_state("load")
 
         # Wait for window.onload to build the pan/zoom view and attach buttons.
@@ -132,6 +137,102 @@ def _assert_fitted(geometry):
     fill_y = (geometry["bottom"] - geometry["top"]) / geometry["viewport_height"]
     assert max(fill_x, fill_y) > 0.9, (fill_x, fill_y)
     assert max(fill_x, fill_y) <= 1.0 + 0.02, (fill_x, fill_y)
+
+
+def test_zoom_to_content_disabled_when_frame_plotted(git_repo, zoom_page, tmp_path):
+    """With -f (full page frame) there are no board bounds, so the button is disabled.
+
+    The SVG keeps the whole page viewBox, so "zoom to contents" could only fit
+    the page. Hide the option rather than offer something misleading.
+    """
+
+    repo, board_relpath, rev1, rev2 = git_repo
+    output_dir = tmp_path / "out"
+    port = helpers.free_port()
+
+    with helpers.run_kidiff(
+        repo, board_relpath, rev1, rev2, str(output_dir), port, KICAD_CLI, extra_args=["-f"]
+    ) as url:
+        zoom_page.goto(url)
+        zoom_page.wait_for_load_state("load")
+
+        triptych_href = zoom_page.locator("a[href$='.html']").first.get_attribute("href")
+        zoom_page.goto(urllib.parse.urljoin(url, triptych_href))
+        zoom_page.wait_for_load_state("load")
+
+        zoom_page.wait_for_function(
+            "typeof pan_zoom_diff !== 'undefined' && pan_zoom_diff !== null", timeout=15000
+        )
+
+        # The disabled state is applied after the SVG viewBox is fetched.
+        button = zoom_page.locator("#diff-fit")
+        zoom_page.wait_for_function("() => document.getElementById('diff-fit').disabled", timeout=15000)
+
+        assert button.is_disabled()
+        assert "unavailable" in button.get_attribute("title").lower()
+
+        # Clicking it (forced) must not move the view.
+        before = _read_pan_zoom(zoom_page)
+        zoom_page.eval_on_selector("#diff-fit", "el => el.click()")
+        zoom_page.wait_for_timeout(500)
+        after = _read_pan_zoom(zoom_page)
+
+        assert after["zoom"] == pytest.approx(before["zoom"])
+        assert after["pan"] == before["pan"]
+
+
+def test_svg_view_flags_are_written(git_repo, tmp_path):
+    """kidiff should stamp each SVG with an authoritative cropped/page flag."""
+
+    repo, board_relpath, rev1, rev2 = git_repo
+
+    def flag_of(path):
+        head = open(path, encoding="utf-8").read(2000)
+        match = re.search(r'data-kidiff-view="([^"]+)"', head)
+        return match.group(1) if match else None
+
+    cropped_out = tmp_path / "out-cropped"
+
+    with helpers.run_kidiff(repo, board_relpath, rev1, rev2, str(cropped_out), helpers.free_port(), KICAD_CLI):
+        pcb_svgs = glob.glob(os.path.join(str(cropped_out), rev1, "pcb", "board-*.svg"))
+        sch_svgs = glob.glob(os.path.join(str(cropped_out), rev1, "sch", "board*.svg"))
+
+        assert pcb_svgs and sch_svgs
+
+        # The fixture board only has F_Cu content; empty layers have nothing to
+        # crop to and keep the page flag.
+        fcu = [svg for svg in pcb_svgs if "-00-F_Cu" in os.path.basename(svg)]
+        assert fcu, pcb_svgs
+        assert all(flag_of(svg) == "cropped" for svg in fcu), [flag_of(s) for s in fcu]
+
+        # Every SVG carries a flag, never nothing.
+        assert all(flag_of(svg) in ("cropped", "page") for svg in pcb_svgs)
+        assert all(flag_of(svg) == "page" for svg in sch_svgs), [flag_of(s) for s in sch_svgs]
+
+    frame_out = tmp_path / "out-frame"
+
+    with helpers.run_kidiff(
+        repo, board_relpath, rev1, rev2, str(frame_out), helpers.free_port(), KICAD_CLI, extra_args=["-f"]
+    ):
+        pcb_svgs = glob.glob(os.path.join(str(frame_out), rev1, "pcb", "board-*.svg"))
+        fcu = [svg for svg in pcb_svgs if "-00-F_Cu" in os.path.basename(svg)]
+        assert fcu
+        # -f disables cropping, so even the F_Cu layer keeps the page view.
+        assert all(flag_of(svg) == "page" for svg in fcu), [flag_of(s) for s in fcu]
+
+
+def _pcb_layer_href(page):
+    """Return the href of a PCB layer triptych page (the F_Cu layer)."""
+
+    hrefs = page.evaluate(
+        "[...document.querySelectorAll('a[href$=\".html\"]')].map(a => a.getAttribute('href'))"
+    )
+
+    for href in hrefs:
+        if "00-F" in href:
+            return href
+
+    raise AssertionError("no PCB layer triptych page found: {}".format(hrefs))
 
 
 def _read_pan_zoom(page):

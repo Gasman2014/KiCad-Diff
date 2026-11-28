@@ -108,7 +108,33 @@ def content_bounds_nm(board):
 
 
 ROOT_SVG_RE = re.compile(r"<svg\b[^>]*>", re.DOTALL)
-SVG_ATTR_RE = re.compile(r'\b(width|height|viewBox)="[^"]*"', re.DOTALL)
+SVG_ATTR_RE = re.compile(r'\b(width|height|viewBox|data-kidiff-view)="[^"]*"', re.DOTALL)
+
+
+def set_svg_view_flag(svg_path, flag):
+    """Stamp the root <svg> with data-kidiff-view="cropped" or "page".
+
+    The triptych frontend reads this to know whether the plot was cropped to
+    the board. It is authoritative, unlike guessing from the page size.
+    """
+
+    with open(svg_path, "r", encoding="utf-8") as handle:
+        content = handle.read()
+
+    match = ROOT_SVG_RE.search(content)
+
+    if not match:
+        return False
+
+    root = SVG_ATTR_RE.sub("", match.group(0))
+    new_root = root[:-1].rstrip() + ' data-kidiff-view="{}">'.format(flag)
+
+    content = content[:match.start()] + new_root + content[match.end():]
+
+    with open(svg_path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+    return True
 
 
 def crop_svg_to_view_box(svg_path, view_box):
@@ -132,7 +158,7 @@ def crop_svg_to_view_box(svg_path, view_box):
     # Strip the old size attributes from the root tag, then add the new viewBox.
     stripped = SVG_ATTR_RE.sub("", root)
     x, y, width, height = view_box
-    new_root = stripped[:-1].rstrip() + ' viewBox="{:.5f} {:.5f} {:.5f} {:.5f}">'.format(
+    new_root = stripped[:-1].rstrip() + ' viewBox="{:.5f} {:.5f} {:.5f} {:.5f}" data-kidiff-view="cropped">'.format(
         x, y, width, height
     )
 
@@ -317,15 +343,20 @@ def processBoard(board_path, plot_dir, quiet=1, verbose=0, plot_frame=0, id_only
 
         pctl.ClosePlot()
 
+        plot_file = pctl.GetPlotFileName()
+        cropped = False
+
         if layer_bounds:
             layer_rect = union_layer_bounds(layer_bounds, layer_id)
-            plot_file = pctl.GetPlotFileName()
 
             if layer_rect is not None:
                 view_box = content_view_box_mm(layer_rect, margin)
 
                 if view_box is not None:
-                    crop_svg_to_view_box(plot_file, view_box)
+                    cropped = crop_svg_to_view_box(plot_file, view_box)
+
+        if not cropped:
+            set_svg_view_flag(plot_file, "page")
 
         # WORKAROUND: Hide duplicated print since it is duplicated
         if (not quiet) and (i < len(layer_ids)-1):

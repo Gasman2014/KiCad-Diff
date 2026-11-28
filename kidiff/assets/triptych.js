@@ -66,15 +66,14 @@ function get_image_element_box(image)
     return null;
 }
 
-var svg_aspect_cache = {};
+var svg_view_box_cache = {};
 
-function get_svg_aspect_ratio(url)
+function get_svg_view_box(url)
 {
-    // The SVGs are cropped to their content at plot time, so their own aspect
-    // ratio is the content aspect ratio. Read just the root viewBox; no DOM
-    // import or getBBox needed.
-    if (url in svg_aspect_cache) {
-        return Promise.resolve(svg_aspect_cache[url]);
+    // Read the root tag: the plot-time data-kidiff-view flag (authoritative)
+    // plus the viewBox.
+    if (url in svg_view_box_cache) {
+        return Promise.resolve(svg_view_box_cache[url]);
     }
 
     return fetch(url, {credentials: "same-origin"})
@@ -86,22 +85,46 @@ function get_svg_aspect_ratio(url)
             return response.text();
         })
         .then(function(text) {
-            var match = /<svg\b[^>]*?\bviewBox="\s*([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)/.exec(text);
+            var root_match = /<svg\b[^>]*>/.exec(text);
+            var flag_match = root_match
+                ? /data-kidiff-view="([^"]+)"/.exec(root_match[0])
+                : null;
+            var box_match = /<svg\b[^>]*?\bviewBox="\s*([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)/.exec(text);
 
-            if (!match) {
+            var width = box_match ? parseFloat(box_match[3]) : NaN;
+            var height = box_match ? parseFloat(box_match[4]) : NaN;
+            var has_box = width > 0 && height > 0;
+
+            if (!has_box && !flag_match) {
+                svg_view_box_cache[url] = null;
                 return null;
             }
 
-            var width = parseFloat(match[3]);
-            var height = parseFloat(match[4]);
+            // Only a missing flag means older output that predates it. Assume
+            // it was cropped (the previous default) rather than guessing.
+            var full_page = flag_match ? flag_match[1] !== "cropped" : false;
 
-            if (!(width > 0 && height > 0)) {
-                return null;
-            }
+            svg_view_box_cache[url] = {
+                width: width,
+                height: height,
+                full_page: full_page
+            };
 
-            svg_aspect_cache[url] = width / height;
-            return svg_aspect_cache[url];
+            return svg_view_box_cache[url];
         });
+}
+
+function get_svg_aspect_ratio(url)
+{
+    // The SVGs are cropped to their content at plot time, so their own aspect
+    // ratio is the content aspect ratio.
+    return get_svg_view_box(url).then(function(view_box) {
+        if (!view_box) {
+            return null;
+        }
+
+        return view_box.width / view_box.height;
+    });
 }
 
 function map_aspect_to_image_rect(aspect_ratio, image_box)
@@ -166,6 +189,34 @@ function get_images_content_bounds(images)
         }
 
         return bounds;
+    });
+}
+
+function images_are_uncropped(images)
+{
+    // True when any layer SVG keeps the full page viewBox (plotted with -f or
+    // --no-crop). "Zoom to content" cannot measure the board then, so it would
+    // just fit the page.
+    var promises = [];
+
+    for (var i = 0; i < images.length; i++) {
+        var href = get_image_href(images[i]);
+
+        if (!href) {
+            continue;
+        }
+
+        promises.push(get_svg_view_box(new URL(href, window.location.href).href));
+    }
+
+    return Promise.all(promises).then(function(view_boxes) {
+        for (var i = 0; i < view_boxes.length; i++) {
+            if (view_boxes[i] && view_boxes[i].full_page) {
+                return true;
+            }
+        }
+
+        return false;
     });
 }
 
@@ -387,11 +438,29 @@ window.onload = function()
 
             var images = document.querySelectorAll('#svg-compo-diff image');
 
-            fit_to_content(pan_zoom_diff, images).catch(function(error) {
+            images_are_uncropped(images).then(function(uncropped) {
+                if (uncropped) {
+                    // Full-page plots (-f / --no-crop) have no board bounds to fit.
+                    return;
+                }
+
+                return fit_to_content(pan_zoom_diff, images);
+            }).catch(function(error) {
                 console.error("[kidiff fit] failed", error);
             });
         }
     );
+
+    // Disable the fit button when the layer SVG keeps the full page viewBox.
+    images_are_uncropped(document.querySelectorAll('#svg-compo-diff image')).then(function(uncropped) {
+        if (!uncropped) {
+            return;
+        }
+
+        var button = document.getElementById('diff-fit');
+        button.disabled = true;
+        button.title = "Zoom to contents (unavailable: plotted with the full page frame)";
+    });
 
     var diff_saved = retrieve_svg_pan_zoom_settings(pan_zoom_diff, "pan_zoom_diff");
 
@@ -518,10 +587,18 @@ window.onload = function()
     // The diff view has no viewBox of its own, so fit() cannot help; measure the
     // layer images instead.
     if (!diff_saved) {
-        fit_to_content(pan_zoom_diff, document.querySelectorAll('#svg-compo-diff image'))
-            .catch(function(error) {
-                console.error("[kidiff fit] default fit failed", error);
-            });
+        var default_images = document.querySelectorAll('#svg-compo-diff image');
+
+        images_are_uncropped(default_images).then(function(uncropped) {
+            if (uncropped) {
+                // Nothing to measure against the board; leave the page view as is.
+                return;
+            }
+
+            return fit_to_content(pan_zoom_diff, default_images);
+        }).catch(function(error) {
+            console.error("[kidiff fit] default fit failed", error);
+        });
     }
 
     // The side-by-side panes have no viewBox of their own either, so there is

@@ -117,7 +117,7 @@ def build_kidiff_env(kicad_cli=None):
 
 
 @contextlib.contextmanager
-def run_kidiff(repo_dir, board_relpath, rev1, rev2, output_dir, port, kicad_cli=None):
+def run_kidiff(repo_dir, board_relpath, rev1, rev2, output_dir, port, kicad_cli=None, extra_args=None):
     """Start ``kidiff --live-assets`` and yield its base URL once it is ready."""
 
     board_path = os.path.join(repo_dir, board_relpath)
@@ -133,6 +133,9 @@ def run_kidiff(repo_dir, board_relpath, rev1, rev2, output_dir, port, kicad_cli=
         "--live-assets",
         "--no-browser",
     ]
+
+    if extra_args:
+        cmd += list(extra_args)
 
     proc = subprocess.Popen(
         cmd,

@@ -254,7 +254,49 @@ def sch_to_svg(kicad_sch_path, repo_path, kicad_project_dir, page_filename, comm
         print("ERROR: Something happened with {}".format(settings.sch_plot_prog))
         exit(1)
 
+    # Schematic SVGs keep the drawing sheet, so they are never cropped to
+    # content. Tag them so the triptych frontend knows the board bounds are
+    # unknown (see the data-kidiff-view handling in triptych.js).
+    for output_path in (commit1_output_path, commit2_output_path):
+        sch_dir = os.path.join(output_path, "sch")
+
+        if not os.path.isdir(sch_dir):
+            continue
+
+        for svg_name in fnmatch.filter(os.listdir(sch_dir), "*.svg"):
+            tag_svg_view(os.path.join(sch_dir, svg_name), "page")
+
     return commit1_hash, commit2_hash
+
+
+ROOT_SVG_TAG_RE = re.compile(r"<svg\b[^>]*>", re.DOTALL)
+SVG_VIEW_ATTR_RE = re.compile(r'\s+data-kidiff-view="[^"]*"', re.DOTALL)
+
+
+def tag_svg_view(svg_path, flag):
+    """Stamp an SVG's root tag with data-kidiff-view="cropped"|"page".
+
+    Mirrors plot_kicad_pcb.set_svg_view_flag for SVGs kidiff does not plot
+    itself (the schematic SVGs come from kicad-cli).
+    """
+
+    with open(svg_path, "r", encoding="utf-8") as handle:
+        content = handle.read()
+
+    match = ROOT_SVG_TAG_RE.search(content)
+
+    if not match:
+        return False
+
+    root = SVG_VIEW_ATTR_RE.sub("", match.group(0))
+    new_root = root[:-1].rstrip() + ' data-kidiff-view="{}">'.format(flag)
+
+    content = content[:match.start()] + new_root + content[match.end():]
+
+    with open(svg_path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+    return True
 
 
 
