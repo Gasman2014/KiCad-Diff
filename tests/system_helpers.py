@@ -131,6 +131,7 @@ def run_kidiff(repo_dir, board_relpath, rev1, rev2, output_dir, port, kicad_cli=
         "-o", output_dir,
         "-p", str(port),
         "--live-assets",
+        "--no-browser",
     ]
 
     proc = subprocess.Popen(

@@ -50,7 +50,7 @@ The terminal should give you some useful information on progress. Please include
 ### Command line help
 
 ```bash
-usage: kidiff [-h] [-a COMMIT1_HASH] [-b COMMIT2_HASH] [-g] [-s SCM] [-d DISPLAY] [-p PORT] [-w] [-v] [-o OUTPUT_DIR] [-l] [-f] [PCB_PATH]
+usage: kidiff [-h] [-a COMMIT1_HASH] [-b COMMIT2_HASH] [-g] [-s SCM] [-d DISPLAY] [-p PORT] [-w] [--no-browser] [-v] [-o OUTPUT_DIR] [-l] [-f] [PCB_PATH]
 
 Kicad PCB visual diffs.
 
@@ -70,11 +70,15 @@ optional arguments:
   -p PORT, --port PORT  Set webserver port
   -w, --webserver-disable
                         Does not execute webserver (just generate images)
+  --no-browser          Don't automatically open a browser window (webserver still runs)
   -v, --verbose         Increase verbosity (-vvv)
   -o OUTPUT_DIR, --output-dir OUTPUT_DIR
                         Set output directory. Default is '.kidiff'.
   -l, --list-commits    List commits and exit
   -f, --frame           Plot whole page frame
+
+optional arguments for development use:
+  --dev, --live-assets  Link webserver to source files, so changes can be seen live.
 
 ```
 

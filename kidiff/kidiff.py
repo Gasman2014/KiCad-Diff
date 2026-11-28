@@ -885,13 +885,14 @@ class WebServerHandler(http.server.SimpleHTTPRequestHandler):
         return
 
 
-def start_web_server(port, kicad_project_path):
+def start_web_server(port, kicad_project_path, open_browser=True):
     with socketserver.TCPServer(("", port), WebServerHandler) as httpd:
         url = "http://127.0.0.1:{port}/web/index.html".format(port=str(port))
         print("")
         print("Starting webserver at {url}".format(url=url))
         print("(Hit Ctrl+C to exit)")
-        webbrowser.open(url)
+        if open_browser:
+            webbrowser.open(url)
         httpd.serve_forever()
 
 
@@ -947,6 +948,12 @@ def parse_cli_args():
         action="store_true",
         dest="live_assets",
         help="Serve assets and re-render pages from kidiff/assets/ while the webserver runs",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        dest="no_browser",
+        help="Do not open a browser window for the webserver (useful for tests and headless runs)",
     )
     args = parser.parse_args()
 
@@ -1081,7 +1088,7 @@ if __name__ == "__main__":
 
     if not args.webserver_disable:
         try:
-            start_web_server(args.port, kicad_project_dir)
+            start_web_server(args.port, kicad_project_dir, open_browser=not args.no_browser)
         except:
             print("\nPort {} already in use.".format(args.port))
             print("Kill previews server or change the port with '-p PORT_NUMBER'")

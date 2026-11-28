@@ -17,6 +17,7 @@
   - `-l` list commits and exit
   - `-r` remove the output directory before generating
   - `--live-assets` (alias `--dev`) serve `style.css`, `triptych.css`, `triptych.js`, and `favicon.ico` from `kidiff/assets/` and re-render `index.html`/triptych pages from the current templates on every request, so asset edits show up on a normal reload without re-plotting. No effect with `-w`.
+  - `--no-browser` keep the webserver running without calling `webbrowser.open()`. Useful for tests, CI and headless/remote machines. The system tests pass it so they do not hijack your default browser.
 - Plot PCB layers directly: `plot_kicad_pcb path/to/board.kicad_pcb -o out/`
   - This must run with KiCad's bundled Python because it imports `pcbnew`.
   - On macOS, `bin/plot_kicad_pcb` selects the KiCad Python automatically.
