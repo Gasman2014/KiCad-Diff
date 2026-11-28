@@ -78,3 +78,20 @@
 - Keep platform-specific KiCad paths in `bin/kidiff`, `bin/plot_kicad_pcb`, and `plot_kicad_pcb.py` in sync when adding KiCad versions.
 - Generated HTML depends on CDNs for jQuery, Bootstrap, Iconify, and `svg-pan-zoom`; offline previews will lose some controls.
 - `-f/--frame` currently affects PCB plotting only; schematic export always includes the drawing sheet.
+
+## Verifying changes
+
+These come from mistakes that were actually made while building `--live-assets`, the SVG crop, and the system tests. Each one cost a round trip.
+
+- **Compare against the old behaviour, not against a guess.** It is easy to "fix" something that was never broken. Before claiming a change helps, run the same check on the pre-change code (e.g. `git stash` the change, or check out the file) and confirm the symptom reproduces without it. A teardown refactor was reported as a fix for leaked browsers when the original code already closed them; the real culprit was `webbrowser.open()` inside `kidiff` itself.
+- **A test that passes immediately is suspicious.** Prove the assertion is not vacuous: temporarily break the thing under test, or print the measured values, and confirm the test fails or the numbers are meaningful. Several tests passed on first run because they asserted the wrong thing (tile count double-counted both revisions; a "content fits" check ran before the async fit resolved).
+- **Measure before and after in the real system.** For UI/workflow changes, drive the actual app and inspect state (DOM counts, `pan_zoom_diff.getSizes()`, SVG `viewBox`, HTTP headers) instead of trusting the diff. Static reading of `triptych.js` suggested `fit()` would work; measuring showed `#svg-compo-diff` has no `viewBox`, so only `fit_to_content()` works there.
+- **Watch for silent no-ops and dead branches.** Grep the code being called: `webbrowser.open` hides surprising side effects, and `retrieve_svg_pan_zoom_settings()` treated empty cookie strings as valid values and called `zoom("")`. Confirm a value actually changes rather than assuming an assignment landed.
+- **Async work needs an explicit wait.** Anything that resolves on a promise (`fit_to_content`, fetches, `requestAnimationFrame`) must be awaited in tests via `page.wait_for_function(...)`, not `sleep` or an immediate read.
+- **Verify a new CLI flag on its own.** Run it in isolation with a harness that records the effect (e.g. `BROWSER` set to a script that touches a file) and confirm both states: without the flag the effect happens, with it the effect does not.
+- **Check what a flag actually does before redefining it.** `-f` was assumed to mean "crop to the board" from its help text; measuring showed it only toggles drawing the page frame and the `viewBox` was the full page in both modes. Read the implementation (`SetPlotFrameRef`) before building on a flag.
+- **Clean up after tests that touch the working copy.** Tests that edit `kidiff/assets/` must restore the original bytes in a `finally` and strip stale markers so a crashed run cannot compound across runs. Check `git status` after a test run.
+- **Prefer an oracle independent of the implementation.** Derive expected values from a separate source (files on disk, generated page counts) rather than re-running the same logic the feature uses; a mirrored oracle agrees with a buggy implementation. When the tile-count test globbed both revision directories, it expected twice the real count — the test would have locked in the bug had the count been "correct".
+- **The browser is headless in tests, the user's browser is not.** Playwright tests prove the HTML/JS works; they do not prove the user's real browser behaves (tabs opened by `webbrowser.open`, cookie state, cache). Verify user-visible behaviour separately.
+- **Run both test modes.** `python3 -m pytest -q` must stay fast and skip the slow tests; `python3 -m pytest --slow` must actually execute them. Run both before reporting results, and confirm `--slow` did not get silently skipped.
+
