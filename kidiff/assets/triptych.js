@@ -70,8 +70,8 @@ var svg_view_box_cache = {};
 
 function get_svg_view_box(url)
 {
-    // Read the root tag: the plot-time data-kidiff-view flag (authoritative)
-    // plus the viewBox.
+    // Read just the root viewBox. The frontend only needs the aspect ratio, so
+    // the millimetre width/height are returned as-is.
     if (url in svg_view_box_cache) {
         return Promise.resolve(svg_view_box_cache[url]);
     }
@@ -85,29 +85,19 @@ function get_svg_view_box(url)
             return response.text();
         })
         .then(function(text) {
-            var root_match = /<svg\b[^>]*>/.exec(text);
-            var flag_match = root_match
-                ? /data-kidiff-view="([^"]+)"/.exec(root_match[0])
-                : null;
             var box_match = /<svg\b[^>]*?\bviewBox="\s*([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)[\s,]+([-\d.eE+]+)/.exec(text);
 
             var width = box_match ? parseFloat(box_match[3]) : NaN;
             var height = box_match ? parseFloat(box_match[4]) : NaN;
-            var has_box = width > 0 && height > 0;
 
-            if (!has_box && !flag_match) {
+            if (!(width > 0 && height > 0)) {
                 svg_view_box_cache[url] = null;
                 return null;
             }
 
-            // Only a missing flag means older output that predates it. Assume
-            // it was cropped (the previous default) rather than guessing.
-            var full_page = flag_match ? flag_match[1] !== "cropped" : false;
-
             svg_view_box_cache[url] = {
                 width: width,
-                height: height,
-                full_page: full_page
+                height: height
             };
 
             return svg_view_box_cache[url];
@@ -160,7 +150,7 @@ function get_image_content_bounds(image)
 
     return get_svg_aspect_ratio(url).then(function(aspect_ratio) {
         if (!aspect_ratio) {
-            // No cropped viewBox to read; fall back to the element box.
+            // No viewBox to read; fall back to the element box.
             return image_box;
         }
 
@@ -192,36 +182,9 @@ function get_images_content_bounds(images)
     });
 }
 
-function images_are_uncropped(images)
-{
-    // True when any layer SVG keeps the full page viewBox (plotted with -f or
-    // --no-crop). "Zoom to content" cannot measure the board then, so it would
-    // just fit the page.
-    var promises = [];
-
-    for (var i = 0; i < images.length; i++) {
-        var href = get_image_href(images[i]);
-
-        if (!href) {
-            continue;
-        }
-
-        promises.push(get_svg_view_box(new URL(href, window.location.href).href));
-    }
-
-    return Promise.all(promises).then(function(view_boxes) {
-        for (var i = 0; i < view_boxes.length; i++) {
-            if (view_boxes[i] && view_boxes[i].full_page) {
-                return true;
-            }
-        }
-
-        return false;
-    });
-}
-
 function fit_to_content(pan_zoom_object, images)
 {
+    // Fit the largest scale that shows all the drawn content, centred.
     return get_images_content_bounds(images).then(function(content_bounds) {
         if (!valid_rect(content_bounds)) {
             console.warn("[kidiff fit] content bounds unavailable, falling back to fit()");
@@ -246,15 +209,15 @@ function fit_to_content(pan_zoom_object, images)
 
         pan_zoom_object.zoom(relative_zoom);
 
-    // zoom() may clamp the requested level. Use the resulting scale so the
-    // content is still centred correctly.
-    var actual_scale = pan_zoom_object.getSizes().realZoom;
-    var pan_x = (viewport_width - content_bounds.width * actual_scale) / 2
-        - content_bounds.x * actual_scale;
-    var pan_y = (viewport_height - content_bounds.height * actual_scale) / 2
-        - content_bounds.y * actual_scale;
+        // zoom() may clamp the requested level. Use the resulting scale so the
+        // content is still centred correctly.
+        var actual_scale = pan_zoom_object.getSizes().realZoom;
+        var pan_x = (viewport_width - content_bounds.width * actual_scale) / 2
+            - content_bounds.x * actual_scale;
+        var pan_y = (viewport_height - content_bounds.height * actual_scale) / 2
+            - content_bounds.y * actual_scale;
 
-    pan_zoom_object.pan({x: pan_x, y: pan_y});
+        pan_zoom_object.pan({x: pan_x, y: pan_y});
     });
 }
 
@@ -424,43 +387,17 @@ window.onload = function()
         }
     );
 
-    document.getElementById('diff-reset').addEventListener(
-        'click', function(ev) {
-            ev.preventDefault();
-            pan_zoom_diff.resetZoom();
-            pan_zoom_diff.center();
-        }
-    );
-
     document.getElementById('diff-fit').addEventListener(
         'click', function(ev) {
             ev.preventDefault();
 
             var images = document.querySelectorAll('#svg-compo-diff image');
 
-            images_are_uncropped(images).then(function(uncropped) {
-                if (uncropped) {
-                    // Full-page plots (-f / --no-crop) have no board bounds to fit.
-                    return;
-                }
-
-                return fit_to_content(pan_zoom_diff, images);
-            }).catch(function(error) {
+            fit_to_content(pan_zoom_diff, images).catch(function(error) {
                 console.error("[kidiff fit] failed", error);
             });
         }
     );
-
-    // Disable the fit button when the layer SVG keeps the full page viewBox.
-    images_are_uncropped(document.querySelectorAll('#svg-compo-diff image')).then(function(uncropped) {
-        if (!uncropped) {
-            return;
-        }
-
-        var button = document.getElementById('diff-fit');
-        button.disabled = true;
-        button.title = "Zoom to contents (unavailable: plotted with the full page frame)";
-    });
 
     var diff_saved = retrieve_svg_pan_zoom_settings(pan_zoom_diff, "pan_zoom_diff");
 
@@ -587,18 +524,10 @@ window.onload = function()
     // The diff view has no viewBox of its own, so fit() cannot help; measure the
     // layer images instead.
     if (!diff_saved) {
-        var default_images = document.querySelectorAll('#svg-compo-diff image');
-
-        images_are_uncropped(default_images).then(function(uncropped) {
-            if (uncropped) {
-                // Nothing to measure against the board; leave the page view as is.
-                return;
-            }
-
-            return fit_to_content(pan_zoom_diff, default_images);
-        }).catch(function(error) {
-            console.error("[kidiff fit] default fit failed", error);
-        });
+        fit_to_content(pan_zoom_diff, document.querySelectorAll('#svg-compo-diff image'))
+            .catch(function(error) {
+                console.error("[kidiff fit] default fit failed", error);
+            });
     }
 
     // The side-by-side panes have no viewBox of their own either, so there is

@@ -45,7 +45,7 @@
   - `web/`, `web/triptych/`
   - `diff.txt`
 - The webserver root is `settings.output_dir`.
-- Triptych pages use `svg-pan-zoom`; the combined diff overlays the `hash1` and `hash2` SVG images and persists pan/zoom state in cookies. The diff pane has no `viewBox` of its own, so fitting uses `fit_to_content()` (reads each cropped SVG's root `viewBox`, derives the aspect, and letterboxes it into the `<image>` box). "Zoom to contents" and the default fit are disabled when a layer SVG keeps a full-page viewBox (`-f`/`--no-crop`), because the board bounds are then unknown. The frontend decides this from the `data-kidiff-view` attribute stamped by the plotter; a missing flag (older output) is treated as cropped, not guessed from the page size.
+- Triptych pages use `svg-pan-zoom`; the combined diff overlays the `hash1` and `hash2` SVG images and persists pan/zoom state in cookies. The diff pane has no `viewBox` of its own, so fitting uses `fit_to_content()` (reads each cropped SVG's root `viewBox`, derives the aspect, and letterboxes it into the `<image>` box). "Zoom to Fit" always works: it fits whatever the SVG draws (the board, or the whole page under `-f`/`--no-crop`), falling back to `fit()`/`center()` when content bounds cannot be measured. There is no "actual size" control: browsers cannot map CSS pixels to real display DPI without user calibration.
 - The GUI is wxPython/wxGlade-based. `kidiff_wxglade.py` is generated from `kidiff_wxglade.wxg`; prefer editing the `.wxg` when changing the GUI.
 
 ## Conventions

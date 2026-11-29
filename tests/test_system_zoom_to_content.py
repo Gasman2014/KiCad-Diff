@@ -139,12 +139,8 @@ def _assert_fitted(geometry):
     assert max(fill_x, fill_y) <= 1.0 + 0.02, (fill_x, fill_y)
 
 
-def test_zoom_to_content_disabled_when_frame_plotted(git_repo, zoom_page, tmp_path):
-    """With -f (full page frame) there are no board bounds, so the button is disabled.
-
-    The SVG keeps the whole page viewBox, so "zoom to contents" could only fit
-    the page. Hide the option rather than offer something misleading.
-    """
+def test_zoom_to_fit_enabled_with_frame_plotted(git_repo, zoom_page, tmp_path):
+    """With -f (full page frame) "Zoom to Fit" still works; it fits the page."""
 
     repo, board_relpath, rev1, rev2 = git_repo
     output_dir = tmp_path / "out"
@@ -164,21 +160,18 @@ def test_zoom_to_content_disabled_when_frame_plotted(git_repo, zoom_page, tmp_pa
             "typeof pan_zoom_diff !== 'undefined' && pan_zoom_diff !== null", timeout=15000
         )
 
-        # The disabled state is applied after the SVG viewBox is fetched.
         button = zoom_page.locator("#diff-fit")
-        zoom_page.wait_for_function("() => document.getElementById('diff-fit').disabled", timeout=15000)
+        assert button.is_enabled()
 
-        assert button.is_disabled()
-        assert "unavailable" in button.get_attribute("title").lower()
-
-        # Clicking it (forced) must not move the view.
+        # Force a bad viewport, then fit; the view must change.
+        zoom_page.evaluate("pan_zoom_diff.zoom(4); pan_zoom_diff.pan({x: -500, y: -500});")
         before = _read_pan_zoom(zoom_page)
-        zoom_page.eval_on_selector("#diff-fit", "el => el.click()")
-        zoom_page.wait_for_timeout(500)
-        after = _read_pan_zoom(zoom_page)
 
-        assert after["zoom"] == pytest.approx(before["zoom"])
-        assert after["pan"] == before["pan"]
+        zoom_page.click("#diff-fit")
+        _wait_for_zoom_change(zoom_page, before["zoom"])
+
+        after = _read_pan_zoom(zoom_page)
+        assert after["realZoom"] != pytest.approx(before["realZoom"])
 
 
 def test_svg_view_flags_are_written(git_repo, tmp_path):
@@ -239,6 +232,7 @@ def _read_pan_zoom(page):
     return page.evaluate(
         """() => ({
             zoom: pan_zoom_diff.getZoom(),
+            realZoom: pan_zoom_diff.getSizes().realZoom,
             pan: pan_zoom_diff.getPan(),
         })"""
     )
