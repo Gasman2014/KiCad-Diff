@@ -101,7 +101,9 @@ a:hover {
 
 .gallery img {
     width: 100%;
-    height: auto;
+    height: 160px;
+    object-fit: contain;
+    display: block;
 }
 
 .title {
@@ -152,24 +154,26 @@ a:hover {
 }
 
 .responsive {
-    padding: 0 6px;
-    float: left;
-    width: 19.99999%;
-    margin: 6px 0;
+    width: 100%;
+    margin: 0;
 }
 
-@media only screen and (max-width:700px) {
-    .responsive {
-        width: 49.98%;
-        margin: 6px 0;
-    }
-}
+.gallery-grid {
+    display: grid;
+    /* Fit as many columns as possible without letting a tile get narrower than
+       300px, so the count keeps growing with the viewport. */
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+    align-items: start;
 
-@media only screen and (max-width:500px) {
-    .responsive {
-        width: 100%;
-        margin: 6px 0;
-    }
+    /* Break out of the body's 45cm column so ultra-wide screens keep adding
+       columns instead of widening the tiles. */
+    width: 100vw;
+    position: relative;
+    left: 50%;
+    margin-left: -50vw;
+    padding: 0 0.5em;
+    box-sizing: border-box;
 }
 
 .responsivefull {
