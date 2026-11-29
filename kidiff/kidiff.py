@@ -380,11 +380,11 @@ def generate_assets(repo_path, kicad_project_dir, board_filename, output_dir1, o
 
 
 def getBoardData(board):
-    """Takes a board reference and returns the
-    basic parameters from it.
-    Might be safer to split off the top section
-    before the modules to avoid the possibility of
-    recycling keywords like 'title'"""
+    """Return the basic parameters of a .kicad_pcb file.
+
+    Header fields (title, company, ...) are read from the top-level token, and
+    the counts are whole-file matches of each primitive's opening token.
+    """
 
     prms = {
         "title": "",
@@ -401,15 +401,31 @@ def getBoardData(board):
     }
 
     with open(board, "r") as f:
-        for line in f:
-            words = line.strip("\t ()").split()
-            for key in prms:
-                if len(words) > 1:
-                    if key == words[0]:
-                        complete = ""
-                        for i in range(1, len(words)):
-                            complete += words[i].strip("\t ()").replace('"', "") + " "
-                        prms[key] = complete
+        text = f.read()
+
+    for key in ("title", "rev", "company", "date", "page"):
+        match = re.search(
+            r"(?m)^\s*\(" + key + r'\s+"([^"]*)"', text
+        )
+        if match:
+            prms[key] = match.group(1)
+
+    thickness = re.search(r"(?m)^\s*\(thickness\s+([0-9.]+)\)", text)
+    if thickness:
+        prms["thickness"] = thickness.group(1)
+
+    def count(keyword):
+        return len(re.findall(r"(?m)^\s*\(" + keyword + r"\b", text))
+
+    prms["modules"] = count("footprint") + count("module")
+    prms["drawings"] = (
+        count("gr_line") + count("gr_circle") + count("gr_arc")
+        + count("gr_rect") + count("gr_poly") + count("gr_text")
+    )
+    prms["nets"] = len(re.findall(r"(?m)^\s*\(net\s+\d+\s+\"[^\"]*\"", text))
+    prms["tracks"] = count("segment")
+    prms["zones"] = count("zone")
+
     return prms
 
 
