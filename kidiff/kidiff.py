@@ -131,6 +131,32 @@ def get_project_scms(repo_path):
 
     return scms
 
+# Messages the KiCad tools print on every run, that are unimportant to the user.
+#   1. a wxWidgets assertion from stdpbase.cpp, due to kicad-cli running headless
+#     - KiCad bug: https://gitlab.com/kicad/code/kicad/-/work_items/13859
+#   2. a flood of Fontconfig warnings on systems with newer fontconfig
+#     - Same reason as this: https://github.com/FreeCAD/FreeCAD/issues/32429#issuecomment-5554420618
+#
+KICAD_NOISE_PATTERNS = (
+    "create wxApp before calling this",
+    "Fontconfig warning:",
+)
+
+
+def filter_kicad_stderr(stderr):
+    """Drop known KiCad noise lines from stderr unless verbose mode is on."""
+
+    if settings.verbose > 0:
+        return stderr
+
+    kept = [
+        line for line in stderr.splitlines()
+        if not any(pattern in line for pattern in KICAD_NOISE_PATTERNS)
+    ]
+
+    return "\n".join(kept)
+
+
 def pcb_to_svg(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, commit1, commit2, plot_page_frame, filename_with_ids_only=0):
     """Hands off required .kicad_pcb files to "plotpcb"
     and generate .svg files. Routine is quick so all
@@ -177,15 +203,17 @@ def pcb_to_svg(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, com
     plot1_stdout = stdout
     plot1_stderr = stderr
 
-    if plot1_stderr != "":
-        print(plot1_stderr)
+    stderr_text = filter_kicad_stderr(plot1_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     stdout, stderr = settings.run_cmd(commit2_output_path, plot2_cmd)
     plot2_stdout = stdout
     plot2_stderr = stderr
 
-    if plot2_stderr != "":
-        print(plot2_stderr)
+    stderr_text = filter_kicad_stderr(plot2_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     if not plot1_stdout or not plot2_stdout:
         print("ERROR: Something happened with {}".format(settings.plot_prog))
@@ -242,15 +270,17 @@ def sch_to_svg(kicad_sch_path, repo_path, kicad_project_dir, page_filename, comm
     plot1_stdout = stdout
     plot1_stderr = stderr
 
-    if plot1_stderr != "":
-        print(plot1_stderr)
+    stderr_text = filter_kicad_stderr(plot1_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     stdout, stderr = settings.run_cmd(commit2_output_path, plot2_cmd)
     plot2_stdout = stdout
     plot2_stderr = stderr
 
-    if plot2_stderr != "":
-        print(plot2_stderr)
+    stderr_text = filter_kicad_stderr(plot2_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     if not plot1_stdout or not plot2_stdout:
         print("ERROR: Something happened with {}".format(settings.sch_plot_prog))
