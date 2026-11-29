@@ -41,6 +41,8 @@ script_path = os.path.dirname(os.path.realpath(__file__))
 assets_folder = os.path.join(script_path, "assets")
 icon_path = os.path.join(assets_folder, "favicon.ico")
 
+default_port = 9092
+
 # Bundled assets served from kidiff/assets/ in live_assets mode, keyed by the
 # path they occupy under the output directory's web tree (POSIX separators).
 live_asset_paths = {
@@ -164,12 +166,10 @@ def pcb_to_svg(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, com
         print("cd", commit2_output_path + ";", " ".join(map(str, plot2_cmd)))
 
     if plot_page_frame:
-        print("Plotting the page with frame")
         plot1_cmd.append("-f")
         plot2_cmd.append("-f")
 
     if filename_with_ids_only:
-        print("Generate output files with layer id only")
         plot1_cmd.append("-n")
         plot2_cmd.append("-n")
 
@@ -825,8 +825,11 @@ class WebServerHandler(http.server.SimpleHTTPRequestHandler):
 def start_web_server(port, kicad_project_path, open_browser=True):
     with socketserver.TCPServer(("", port), WebServerHandler) as httpd:
         url = "http://127.0.0.1:{port}/web/index.html".format(port=str(port))
+        live_note = ""
+        if settings.live_assets:
+            live_note = " (live assets: {assets})".format(assets=assets_folder)
         print("")
-        print("Starting webserver at {url}".format(url=url))
+        print("Starting webserver at {url}{note}".format(url=url, note=live_note))
         print("(Hit Ctrl+C to exit)")
         if open_browser:
             webbrowser.open(url)
@@ -837,6 +840,42 @@ def signal_handler(sig, frame):
     sys.exit(0)
 
 
+def options_summary(args):
+    """Return short labels for the non-default CLI options in effect.
+
+    Printed once in the run header so enabled flags describe themselves in
+    one place instead of scattering messages through the plotting code.
+    """
+
+    options = []
+
+    if args.gui:
+        options.append("gui commit picker")
+
+    if args.port != default_port:
+        options.append("port {}".format(args.port))
+
+    if args.webserver_disable:
+        options.append("no webserver")
+
+    if args.frame:
+        options.append("plot whole page frame")
+
+    if args.remove:
+        options.append("remove output dir first")
+
+    if args.numbers:
+        options.append("layer ids only in filenames")
+
+    if args.live_assets:
+        options.append("live assets (dev)")
+
+    if args.no_browser:
+        options.append("no browser")
+
+    return options
+
+
 def parse_cli_args():
     parser = argparse.ArgumentParser(description="Kicad PCB visual diffs.")
     parser.add_argument("-a", "--commit1-hash", type=str, help="Commit 1 hash")
@@ -844,14 +883,7 @@ def parse_cli_args():
     parser.add_argument("-g", "--gui", action="store_true", help="Use gui")
     parser.add_argument("-s", "--scm", type=str, help="Select SCM (git, svn, fossil)")
     parser.add_argument(
-        "-d",
-        "--display",
-        type=str,
-        help="Set DISPLAY value, default :1.0",
-        default=":1.0",
-    )
-    parser.add_argument(
-        "-p", "--port", type=int, help="Set webserver port", default=9092
+        "-p", "--port", type=int, help="Set webserver port", default=default_port
     )
     parser.add_argument(
         "-w",
@@ -980,6 +1012,10 @@ if __name__ == "__main__":
     print(" Kicad Project Dir:", kicad_project_dir)
     print("   Board File Name:", board_filename)
     print("        Output Dir:", settings.output_dir)
+
+    options = options_summary(args)
+    if options:
+        print("           Options:", ", ".join(options))
 
     scm_artifacts = scm.get_artefacts(repo_path, kicad_project_dir, board_filename)
 

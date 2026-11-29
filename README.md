@@ -58,19 +58,17 @@ positional arguments:
   PCB_PATH              Kicad PCB path
 
 optional arguments:
-  -h, --help            show this help message and exit
+  -h, --help            Show this help message and exit
   -a COMMIT1_HASH, --commit1-hash COMMIT1_HASH
                         Commit 1 hash
   -b COMMIT2_HASH, --commit2-hash COMMIT2_HASH
                         Commit 2 hash
   -g, --gui             Use gui
   -s SCM, --scm SCM     Select SCM (git, svn, fossil)
-  -d DISPLAY, --display DISPLAY
-                        Set DISPLAY value, default :1.0
   -p PORT, --port PORT  Set webserver port
   -w, --webserver-disable
-                        Does not execute webserver (just generate images)
-  --no-browser          Don't automatically open a browser window (webserver still runs)
+                        Do not execute webserver (just generate images)
+  --no-browser          Do not automatically open a browser window (webserver still runs)
   -v, --verbose         Increase verbosity (-vvv)
   -o OUTPUT_DIR, --output-dir OUTPUT_DIR
                         Set output directory. Default is '.kidiff'.
