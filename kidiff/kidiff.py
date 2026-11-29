@@ -15,6 +15,8 @@ import sys
 import fnmatch
 import platform
 
+import board_diff
+
 import urllib
 
 import wx
@@ -587,6 +589,13 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
     board2_path = os.path.join(output_dir2, board_filename)
     diff_path   = os.path.join(settings.output_dir, "diff.txt")
 
+    board1_items, board_layer_names = board_diff.parse_board_items(
+        os.path.join(settings.output_dir, board1_path)
+    )
+    board2_items, _ = board_diff.parse_board_items(
+        os.path.join(settings.output_dir, board2_path)
+    )
+
     stdout, stderr = settings.run_cmd(settings.output_dir, [settings.diffProg, board2_path, board1_path])
 
     with open(diff_path, "a") as fout:
@@ -673,13 +682,12 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
 
             triptych_out_html.write(triptych_data)
 
-            out_html = "\n".join(
-                re.sub("status [1-9][0-9]", "", line)
-                for line in stdout.splitlines()
-                if layer_name_orig in line
-            )
+            if layer_id >= 0:
+                canonical_layer = board_layer_names.get(layer_id, layer_name_orig)
+            else:
+                canonical_layer = None
 
-            processed = process_diff(out_html, layer_name_orig)
+            processed = board_diff.process_diff(board1_items, board2_items, canonical_layer)
             processed += custom_page.triptych_footer
 
             triptych_out_html.write(processed)
@@ -725,135 +733,6 @@ def render_live_triptych(page_name):
         return None
 
     return custom_page.triptych_html.format(**page["values"]) + page["diff_html"]
-
-
-def process_diff(diff_text, mod):
-
-    keywords = [
-        ("module ", "Modules", ("Component", "Reference", "Timestamp")),
-        ("gr_text ", "Text", ("Text", "Position")),
-        ("\\(via ", "Vias", ("Coordinate", "Size", "Drill", "Layers", "Net")),
-        ("fp_text \\w+ ", "FP Text", ("Reference", "Coordinate")),
-        (
-            "\\(pad ",
-            "Pads",
-            ("Number", "Type", "Shape", "Coordinate", "Size", "Layers", "Ratio"),
-        ),
-        ("\\(gr_line ", "Graphics", ("Start", "End ", "Width", "Net")),
-        ("\\(fp_arc", "Arcs", ("Start", "End ", "Angle", "Width")),
-        ("\\(segment", "Segments", ("Start", "End ", "Width", "Net", "Timestamp")),
-        ("\\(fp_circle", "Circles", ("Centre", "End ", "Width")),
-    ]
-
-    d = {
-        "\\(start ": "<td>",
-        "\\(end ": "<td>",
-        "\\(width ": "<td>",
-        "\\(tedit ": "<td>",
-        "\\(tstamp ": "<td>",
-        "\\(at ": "<td>",
-        "\\(size ": "<td>",
-        "\\(drill ": "<td>",
-        "\\(layers ": "<td>",
-        "\\(net ": "<td>",
-        "\\(roundrect_rratio ": "<td>",
-        "\\(angle ": "<td>",
-        "\\(center ": "<td>",
-        "\\)": "</td>",
-        "user (\\w+)": r"<td>\1</td>",
-        "reference (\\w+)": r"<td>\1</td>",
-        "([0-9]) smd": r"<td>\1</td><td>Surface</td>",
-        "roundrect": "<td>Rounded</td>",
-        "rect": "<td>Rectangle</td>",
-        "\\(([^ ]+) ": r"<td>\1</td>",
-        '(?<=")(.*)(?=")': r"<td>\1</td>",
-        '["]': r"",
-        "[**]": r"",
-    }
-
-    final = ""
-    content = ""
-    output = ""
-    combined = ""
-    tbL = ""
-    tbR = ""
-    checked = "checked='checked'"
-
-    top1 = """
-        <input name='tabbed' id='tabbed{tabn}' type='radio' {checked}/>
-        <section>
-            <h1>
-                <label for='tabbed{tabn}'>{label}</label>
-            </h1>
-            <div>
-                {content}
-            </div>
-        </section>
-    """
-
-    tsl = """
-        <div class='responsive'>
-            <div class = 'tbl'>
-                <table style="border: 2px solid #555; width: 100%; height: 2px;">
-    """
-
-    tsr = """
-        <div class='responsive'>
-            <div class = 'tbr'>
-                <table style="border: 2px solid #555; width: 100%; height: 2px;">
-    """
-
-    clearfix = """
-        <div class='clearfix'></div>
-        <div style='padding:6px;'></div>
-    """
-
-    for indx, layer_info in enumerate(keywords):
-
-        combined = tbL = tbR = "<tr>"
-        for indx2, parameter in enumerate(layer_info[2]):
-            tbR = tbR + "<th>" + parameter + "</th>\n"
-            tbL = tbL + "<th>" + parameter + "</th>\n"
-        tbR = tbR + "</tr>"
-        tbL = tbL + "</tr>"
-
-        for line in diff_text.splitlines():
-            if re.search(layer_info[0], line) and (mod in line):
-                output = re.sub(layer_info[0], "", line)
-                output = output.replace("(layer " + mod + ")", "")
-
-                for item, replace in d.items():
-                    output = re.sub(item, replace, output)
-
-                if output.count("<td>") == indx2:
-                    output += "<td></td>\n"
-
-
-                if output == "<td>":
-                    output = ""
-
-                output += "</tr>\n"
-
-                if output[0] == ">":
-                    tbL = tbL + "<tr>" + output[1:]
-                elif output[0] == "<":
-                    tbR = tbR + "<tr>" + output[1:]
-
-        combined = (
-            tsl + tbL + "</table></div></div>\n" + tsr + tbR + "</table></div></div>\n"
-        )
-
-        content = top1.format(
-            tabn=indx, content=combined, label=layer_info[1], checked=checked
-        )
-
-        checked = ""
-
-        final = final + content
-
-    final = "<div class = 'tabbed'>" + final + "</div>" + clearfix
-
-    return final
 
 
 def is_tool_available(name):
