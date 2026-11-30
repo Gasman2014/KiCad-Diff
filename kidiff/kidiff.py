@@ -17,6 +17,7 @@ import platform
 import errno
 
 import board_diff
+import schematic_diff
 
 import urllib
 
@@ -635,6 +636,7 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
         fout.write(stdout)
 
     project_name, _ = os.path.splitext(board_filename)
+    page_filename = board_filename.replace(".kicad_pcb", ".kicad_sch")
 
     # sch
     svg_path_schs = []
@@ -717,10 +719,25 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
 
             if layer_id >= 0:
                 canonical_layer = board_layer_names.get(layer_id, layer_name_orig)
+                processed = board_diff.process_diff(board1_items, board2_items, canonical_layer)
             else:
-                canonical_layer = None
+                # Schematic pages diff the .kicad_sch sheet that drew the page.
+                sch_path1 = schematic_diff.schematic_file_for_page(
+                    os.path.join(settings.output_dir, output_dir1), page_filename, file_name
+                )
+                sch_path2 = schematic_diff.schematic_file_for_page(
+                    os.path.join(settings.output_dir, output_dir2), page_filename, file_name
+                )
+                sch_items1 = schematic_diff.parse_schematic_items(sch_path1) if sch_path1 else []
+                sch_items2 = schematic_diff.parse_schematic_items(sch_path2) if sch_path2 else []
+                processed = schematic_diff.process_schematic_diff(sch_items1, sch_items2)
 
-            processed = board_diff.process_diff(board1_items, board2_items, canonical_layer)
+                # A sheet added or removed in one revision is a real diff (its
+                # items show as added/removed), so only warn when the page
+                # cannot be resolved in either revision: without this, a broken
+                # mapping would render as silently empty tables.
+                if sch_path1 is None and sch_path2 is None:
+                    processed = schematic_diff.schematic_diff_warning(file_name) + processed
             processed += custom_page.triptych_footer
 
             triptych_out_html.write(processed)
