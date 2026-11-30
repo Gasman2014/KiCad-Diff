@@ -64,6 +64,10 @@ def render_diff_tabs(tabs, items1, items2, match):
         fields1 = [item[2] for item in matched1]
         fields2 = [item[2] for item in matched2]
 
+        # A tab with no changed entries (equal keys produce no rows) is
+        # marked so an empty table does not look like a mistake.
+        display_label = label if keys1 != keys2 else label + " (=)"
+
         header = "<tr>" + "".join(
             "<th>{}</th>".format(html.escape(name)) for name in headers
         ) + "</tr>\n"
@@ -86,7 +90,7 @@ def render_diff_tabs(tabs, items1, items2, match):
             tsl + tbL + "</table></div></div>\n"
             + tsr + tbR + "</table></div></div>\n"
         )
-        final += top1.format(tabn=tabn, content=combined, label=label, checked=checked)
+        final += top1.format(tabn=tabn, content=combined, label=display_label, checked=checked)
         checked = ""
 
     return "<div class = 'tabbed'>" + final + "</div>" + clearfix

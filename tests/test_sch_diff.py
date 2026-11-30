@@ -181,7 +181,8 @@ def make_revision(tmp_path):
 
 def test_symbols_tab_shows_moved_and_added_symbols(tmp_path):
     v1, v2 = write_sheets(tmp_path)
-    rows = data_rows(tab_sections(diff_for(v1, v2))["Symbols"])
+    tabs = tab_sections(diff_for(v1, v2))
+    rows = data_rows(tabs["Symbols"])
 
     assert any("Device:C" in row and "122 50" in row for row in rows), rows
     assert any("Device:D" in row for row in rows), rows
@@ -189,6 +190,8 @@ def test_symbols_tab_shows_moved_and_added_symbols(tmp_path):
     assert not any("Device:R" in row for row in rows), rows
     # Device:LED exists only in lib_symbols, which must be skipped.
     assert not any("LED" in row for row in rows), rows
+    # A tab with entries keeps its plain label.
+    assert "Symbols (=)" not in tabs, sorted(tabs)
 
 
 def test_wires_tab_shows_both_wire_formats(tmp_path):
@@ -256,8 +259,12 @@ def test_identical_sheets_diff_is_empty(tmp_path):
     items = schematic_diff.parse_schematic_items(v1)
     html = schematic_diff.process_schematic_diff(items, items)
 
-    for label, section in tab_sections(html).items():
+    tabs = tab_sections(html)
+    assert tabs, "no tabs rendered"
+    for label, section in tabs.items():
         assert not data_rows(section), (label, section)
+        # An empty tab is marked so it does not look like a mistake.
+        assert label.endswith(" (=)"), label
 
 
 def test_schematic_diff_warning_names_the_page_and_escapes_it():
@@ -280,8 +287,9 @@ def test_fixture_sheets_show_their_own_changes():
     wire_rows = data_rows(tabs["Wires"])
     assert any("150 100" in row for row in wire_rows), wire_rows
     assert any("160 100" in row for row in wire_rows), wire_rows
-    # The sub-sheet reference itself is unchanged between the revisions.
-    assert not data_rows(tabs["Sheets"]), tabs["Sheets"]
+    # The sub-sheet reference itself is unchanged between the revisions,
+    # so its tab is marked empty.
+    assert not data_rows(tabs["Sheets (=)"]), tabs["Sheets (=)"]
 
     sub_html = diff_for(
         os.path.join(FIXTURES, "system", "v1", "sub.kicad_sch"),

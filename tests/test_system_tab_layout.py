@@ -1,7 +1,7 @@
 """System test for the diff-table tab layout on triptych pages.
 
 The tabs are a CSS-only radio group. When the tab strip is wider than the
-page (which the twelve schematic tabs, especially with " (same)" labels,
+page (which the twelve schematic tabs, especially with " (=)" labels,
 readily are), it must wrap onto further rows and the table panel must sit
 below the whole strip, never overlapping it. The geometry is measured in a
 real browser at a wide and a narrow viewport. Skipped without KiCad or

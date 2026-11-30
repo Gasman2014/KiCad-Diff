@@ -107,3 +107,5 @@ def test_schematic_page_has_empty_tabs():
     html = diff_for(None)
     for label, section in tab_sections(html).items():
         assert not data_rows(section), (label, section)
+        # An empty tab is marked so it does not look like a mistake.
+        assert label.endswith(" (=)"), label

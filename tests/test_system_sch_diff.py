@@ -71,8 +71,9 @@ def test_schematic_pages_show_their_own_changes(git_repo, tmp_path):
     top_rows = data_rows(top_tabs["Wires"])
     assert any("150 100" in row for row in top_rows), top_rows
     assert any("160 100" in row for row in top_rows), top_rows
-    # The sub-sheet reference itself is unchanged between the revisions.
-    assert not data_rows(top_tabs["Sheets"]), top_tabs["Sheets"]
+    # The sub-sheet reference itself is unchanged between the revisions,
+    # so its tab is marked empty.
+    assert not data_rows(top_tabs["Sheets (=)"]), top_tabs["Sheets (=)"]
     # The sub sheet's change must not leak into the top page's tables.
     assert not any("125 100" in row for row in top_rows), top_rows
 
@@ -137,10 +138,10 @@ def test_unresolvable_sheet_page_warns_instead_of_emptying_silently(git_repo_mis
         sub_html = read_page(output_dir, "board-sub.html")
         top_html = read_page(output_dir, "board.html")
 
-    # The sub page: a visible warning, and empty tables.
+    # The sub page: a visible warning, and empty (marked) tables.
     assert "Schematic diff unavailable" in sub_html, sub_html[:2000]
     sub_tabs = triptych_tabs(sub_html)
-    assert not data_rows(sub_tabs["Wires"]), sub_tabs["Wires"]
+    assert not data_rows(sub_tabs["Wires (=)"]), sub_tabs["Wires (=)"]
 
     # The top page still resolves and shows its own diff.
     top_rows = data_rows(triptych_tabs(top_html)["Wires"])
