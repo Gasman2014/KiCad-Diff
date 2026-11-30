@@ -14,6 +14,7 @@ import signal
 import sys
 import fnmatch
 import platform
+import errno
 
 import board_diff
 
@@ -1094,6 +1095,11 @@ if __name__ == "__main__":
     if not args.webserver_disable:
         try:
             start_web_server(args.port, kicad_project_dir, open_browser=not args.no_browser)
-        except:
-            print("\nPort {} already in use.".format(args.port))
-            print("Kill previews server or change the port with '-p PORT_NUMBER'")
+        except OSError as error:
+            # A bare except would also swallow the SystemExit raised by
+            # signal_handler on Ctrl+C and misreport it as a port conflict.
+            if error.errno == errno.EADDRINUSE:
+                print("\nPort {} already in use.".format(args.port))
+                print("Kill previews server or change the port with '-p PORT_NUMBER'")
+            else:
+                raise
