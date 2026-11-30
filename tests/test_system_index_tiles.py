@@ -13,9 +13,11 @@ See ``tests/conftest.py`` for the shared ``git_repo`` fixture and marks.
 
 import glob
 import os
+import re
 
 import pytest
 
+import schematic_diff
 import system_helpers as helpers
 from conftest import SYSTEM_MARKS
 
@@ -33,10 +35,19 @@ pytestmark = SYSTEM_MARKS
 
 @pytest.fixture
 def browser_page():
-    """A minimal Playwright page; external CDN requests are blocked."""
+    """A minimal Playwright page; external CDN requests are blocked.
+
+    Falls back to a single-process browser when the normal launch fails,
+    which is what restricted sandboxes (e.g. some CI runners) require.
+    """
 
     with playwright_api.sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        try:
+            browser = playwright.chromium.launch()
+        except Exception:
+            browser = playwright.chromium.launch(
+                args=["--no-sandbox", "--single-process"]
+            )
         page = browser.new_page()
 
         def route_handler(route):
@@ -71,6 +82,53 @@ def expected_tile_count(output_dir, rev_dir):
     return len(board_svgs) + len(schematic_svgs)
 
 
+def _tile_captions(browser_page, tile_count):
+    """Return the caption of every tile on the rendered index page."""
+
+    return [
+        browser_page.locator("div.gallery").nth(i).locator(".desc").inner_text().strip()
+        for i in range(tile_count)
+    ]
+
+
+def _assert_captions_match_source_files(
+    browser_page, output_dir, rev1, rev2, board_relpath, tile_count, hrefs
+):
+    """Each tile's caption must reflect the byte-equality of its source file."""
+
+    filecmp = pytest.importorskip("filecmp")
+    board_filename = os.path.basename(board_relpath)
+    page_filename = board_filename.replace(".kicad_pcb", ".kicad_sch")
+
+    rev1_dir = os.path.join(str(output_dir), rev1)
+    rev2_dir = os.path.join(str(output_dir), rev2)
+
+    def source_path(rev_dir, triptych_stem):
+        if re.match(r"^board-\d{2}-", triptych_stem):
+            return os.path.join(rev_dir, board_filename)
+        return schematic_diff.schematic_file_for_page(
+            rev_dir, page_filename, triptych_stem
+        )
+
+    def files_equal(a, b):
+        if a is None and b is None:
+            return True
+        if a is None or b is None:
+            return False
+        return filecmp.cmp(a, b, shallow=False)
+
+    captions = _tile_captions(browser_page, tile_count)
+
+    mismatches = []
+    for caption, href in zip(captions, hrefs):
+        stem = os.path.splitext(os.path.basename(href))[0]
+        identical = files_equal(source_path(rev1_dir, stem), source_path(rev2_dir, stem))
+        if (caption.endswith(" (=)")) != identical:
+            mismatches.append((stem, caption, identical))
+
+    assert not mismatches, mismatches
+
+
 def test_index_tile_count_matches_diff_files(git_repo, browser_page, tmp_path):
     repo, board_relpath, rev1, rev2 = git_repo
     output_dir = tmp_path / "out"
@@ -98,3 +156,10 @@ def test_index_tile_count_matches_diff_files(git_repo, browser_page, tmp_path):
         ]
         assert all(hrefs)
         assert len(set(hrefs)) == tile_count, hrefs
+
+        # A tile is marked " (=)" iff the source file it references is
+        # byte-identical between revisions: the board .kicad_pcb for every
+        # PCB tile, the resolved .kicad_sch for each schematic page.
+        _assert_captions_match_source_files(
+            browser_page, output_dir, rev1, rev2, board_relpath, tile_count, hrefs
+        )

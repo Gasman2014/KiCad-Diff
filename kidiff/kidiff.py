@@ -18,6 +18,7 @@ import errno
 
 import board_diff
 import schematic_diff
+import file_cmp
 
 import urllib
 
@@ -679,10 +680,31 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
         triptych_html = file_name + ".html"
         triptych_html_path = os.path.join(triptych_dir, triptych_html)
 
+        if layer_id >= 0:
+            # All PCB layer tiles share the same .kicad_pcb source, so the
+            # board files determine whether any of them changed.
+            files_identical = file_cmp.files_equal(
+                os.path.join(settings.output_dir, output_dir1, board_filename),
+                os.path.join(settings.output_dir, output_dir2, board_filename),
+            )
+        else:
+            # Schematic pages diff the .kicad_sch sheet that drew the page.
+            sch_path1 = schematic_diff.schematic_file_for_page(
+                os.path.join(settings.output_dir, output_dir1), page_filename, file_name
+            )
+            sch_path2 = schematic_diff.schematic_file_for_page(
+                os.path.join(settings.output_dir, output_dir2), page_filename, file_name
+            )
+            files_identical = file_cmp.files_equal(sch_path1, sch_path2)
+
+        # A tile whose source file did not change is marked like an empty
+        # diff tab, so the main page shows where nothing happened.
+        caption = layer_name + (" (=)" if files_identical else "")
+
         gallery_values = {
             "hash1": output_dir1,
             "hash2": output_dir2,
-            "layer_name": layer_name,
+            "layer_name": caption,
             "filename_svg": f.replace(" ", "%20"),
             "triptych_html": triptych_html,
             "layer_class": html_class_from_layer_id(layer_id),
@@ -721,13 +743,6 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
                 canonical_layer = board_layer_names.get(layer_id, layer_name_orig)
                 processed = board_diff.process_diff(board1_items, board2_items, canonical_layer)
             else:
-                # Schematic pages diff the .kicad_sch sheet that drew the page.
-                sch_path1 = schematic_diff.schematic_file_for_page(
-                    os.path.join(settings.output_dir, output_dir1), page_filename, file_name
-                )
-                sch_path2 = schematic_diff.schematic_file_for_page(
-                    os.path.join(settings.output_dir, output_dir2), page_filename, file_name
-                )
                 sch_items1 = schematic_diff.parse_schematic_items(sch_path1) if sch_path1 else []
                 sch_items2 = schematic_diff.parse_schematic_items(sch_path2) if sch_path2 else []
                 processed = schematic_diff.process_schematic_diff(sch_items1, sch_items2)

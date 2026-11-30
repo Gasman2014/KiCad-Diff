@@ -10,13 +10,16 @@ The diff output can be scrolled and zoomed in and out for closer inspection. The
 
 ### Dependencies
 
-- Ensure that you have Python3 installed. Why? https://www.pythonclock.org
-- Python Libraries from Kicad 5.* or 6.*
-- For extra python dependencies check the `requirements.txt`
+- KiCad 5 or later (which provides most of the dependencies)
+- Python 3
+  - `wxPython` (for the revision picker ui)
+  - `pexpect` (macOS only)
+- A version control tool like Git, Fossil or Subversion.
+
 
 #### wxWidgets
 
-_On macOS_ using Apple sillicon, you should export these flags first
+_On macOS_ using Apple silicon, you should export these flags first
 ```bash
 export CFLAGS=-I/$(brew --prefix)/include
 export CXXFLAGS=-I/$(brew --prefix)/include
@@ -101,8 +104,23 @@ There should be some output in the launch terminal. Please copy this and include
 plot_kicad_pcb board.kicad_pcb
 ```
 
+# User Interface
 
-# Screenshots
+By default `kidiff` automatically starts a webserver and opens a browser window to visualise the results. The main page shows:
+
+- A table of side-by-side meta data and project statistics. The commit 1 is on the left and commit 2 on the right.
+- A clickable gallery of individual schematic sheets and board layers. A preview of commit 1 is shown in the gallery tile.
+  - If commit 1 and commit 2 are identical for that sheet/layer, `(=)` is shown in the caption to indicate they are equal.
+
+Clicking any of the tiles opens that sheet/layer in a triptych view. It shows:
+
+- Commit 1 and commit 2 overlaid and blended, so that equivalent sections are drawn in grey, sections unique to commit 1 are drawn in cyan, and sections unique to commit 2 are drawn in red.
+- Commit 1 (the "before" view) in its own frame, drawn in the colour of that layer as defined in KiCad.
+- Commit 2 (the "after view) in its own frame, drawn in the colour of that layer as defined in KiCad.
+- A table of differences, grouped by category.
+  - If there are no differences for that category, `(=)` is shown in the tab name to indicate they are equal.
+
+## Screenshots
 
 <p align="center">
   <img src="https://github.com/Gasman2014/KiCad-Diff/raw/master/docs/gui.png" width="600" alt="Commits Selection GUI">
