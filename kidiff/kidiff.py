@@ -7,12 +7,18 @@
 
 import argparse
 import os
+import io
 import shutil
 import re
 import signal
 import sys
 import fnmatch
 import platform
+import errno
+
+import board_diff
+import schematic_diff
+import file_cmp
 
 import urllib
 
@@ -37,6 +43,20 @@ socketserver.TCPServer.allow_reuse_address = True
 script_path = os.path.dirname(os.path.realpath(__file__))
 assets_folder = os.path.join(script_path, "assets")
 icon_path = os.path.join(assets_folder, "favicon.ico")
+
+default_port = 9092
+
+# Bundled assets served from kidiff/assets/ in live_assets mode, keyed by the
+# path they occupy under the output directory's web tree (POSIX separators).
+live_asset_paths = {
+    "web/style.css": "style.css",
+    "web/favicon.ico": "favicon.ico",
+    "web/triptych/triptych.css": "triptych.css",
+    "web/triptych/triptych.js": "triptych.js",
+}
+
+# Page data stashed by assemble_html() so live_assets mode can re-render pages.
+live_pages = None
 
 Handler = http.server.SimpleHTTPRequestHandler
 
@@ -114,6 +134,32 @@ def get_project_scms(repo_path):
 
     return scms
 
+# Messages the KiCad tools print on every run, that are unimportant to the user.
+#   1. a wxWidgets assertion from stdpbase.cpp, due to kicad-cli running headless
+#     - KiCad bug: https://gitlab.com/kicad/code/kicad/-/work_items/13859
+#   2. a flood of Fontconfig warnings on systems with newer fontconfig
+#     - Same reason as this: https://github.com/FreeCAD/FreeCAD/issues/32429#issuecomment-5554420618
+#
+KICAD_NOISE_PATTERNS = (
+    "create wxApp before calling this",
+    "Fontconfig warning:",
+)
+
+
+def filter_kicad_stderr(stderr):
+    """Drop known KiCad noise lines from stderr unless verbose mode is on."""
+
+    if settings.verbose > 0:
+        return stderr
+
+    kept = [
+        line for line in stderr.splitlines()
+        if not any(pattern in line for pattern in KICAD_NOISE_PATTERNS)
+    ]
+
+    return "\n".join(kept)
+
+
 def pcb_to_svg(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, commit1, commit2, plot_page_frame, filename_with_ids_only=0):
     """Hands off required .kicad_pcb files to "plotpcb"
     and generate .svg files. Routine is quick so all
@@ -141,20 +187,20 @@ def pcb_to_svg(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, com
     if not os.path.exists(commit2_output_path):
         os.makedirs(commit2_output_path)
 
-    plot1_cmd = "{plot_pcb} -o pcb {kicad_pcb}".format(plot_pcb=settings.pcb_plot_prog, kicad_pcb=board_filename).split(" ")
-    plot2_cmd = "{plot_pcb} -o pcb {kicad_pcb}".format(plot_pcb=settings.pcb_plot_prog, kicad_pcb=board_filename).split(" ")
+    # Build the commands as lists: the tool path may contain spaces (e.g.
+    # "/Applications/KiCad 10/..."), so a string split(" ") would break it.
+    plot1_cmd = [settings.pcb_plot_prog, "-o", "pcb", board_filename]
+    plot2_cmd = [settings.pcb_plot_prog, "-o", "pcb", board_filename]
 
     if settings.verbose > 0:
         print("cd", commit1_output_path + ";", " ".join(map(str, plot1_cmd)))
         print("cd", commit2_output_path + ";", " ".join(map(str, plot2_cmd)))
 
     if plot_page_frame:
-        print("Plotting the page with frame")
         plot1_cmd.append("-f")
         plot2_cmd.append("-f")
 
     if filename_with_ids_only:
-        print("Generate output files with layer id only")
         plot1_cmd.append("-n")
         plot2_cmd.append("-n")
 
@@ -162,15 +208,17 @@ def pcb_to_svg(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, com
     plot1_stdout = stdout
     plot1_stderr = stderr
 
-    if plot1_stderr != "":
-        print(plot1_stderr)
+    stderr_text = filter_kicad_stderr(plot1_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     stdout, stderr = settings.run_cmd(commit2_output_path, plot2_cmd)
     plot2_stdout = stdout
     plot2_stderr = stderr
 
-    if plot2_stderr != "":
-        print(plot2_stderr)
+    stderr_text = filter_kicad_stderr(plot2_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     if not plot1_stdout or not plot2_stdout:
         print("ERROR: Something happened with {}".format(settings.plot_prog))
@@ -213,11 +261,11 @@ def sch_to_svg(kicad_sch_path, repo_path, kicad_project_dir, page_filename, comm
     if not os.path.exists(commit2_output_path):
         os.makedirs(commit2_output_path)
 
-    plot1_cmd = "{plot_sch} sch export svg --black-and-white --no-background-color -o sch {kicad_sch}".format(
-        plot_sch=settings.sch_plot_prog, kicad_sch=page_filename).split(" ")
-
-    plot2_cmd = "{plot_sch} sch export svg --black-and-white --no-background-color -o sch {kicad_sch}".format(
-        plot_sch=settings.sch_plot_prog, kicad_sch=page_filename).split(" ")
+    # Build the commands as lists: sch_plot_prog comes from shutil.which and
+    # may contain spaces (e.g. "/Applications/KiCad 10/..."), so a string
+    # split(" ") would break the executable.
+    plot1_cmd = [settings.sch_plot_prog, "sch", "export", "svg", "--black-and-white", "--no-background-color", "-o", "sch", page_filename]
+    plot2_cmd = [settings.sch_plot_prog, "sch", "export", "svg", "--black-and-white", "--no-background-color", "-o", "sch", page_filename]
 
     if settings.verbose > 0:
         print("cd", commit1_output_path, ";", ' '.join(map(str, plot1_cmd)))
@@ -227,21 +275,65 @@ def sch_to_svg(kicad_sch_path, repo_path, kicad_project_dir, page_filename, comm
     plot1_stdout = stdout
     plot1_stderr = stderr
 
-    if plot1_stderr != "":
-        print(plot1_stderr)
+    stderr_text = filter_kicad_stderr(plot1_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     stdout, stderr = settings.run_cmd(commit2_output_path, plot2_cmd)
     plot2_stdout = stdout
     plot2_stderr = stderr
 
-    if plot2_stderr != "":
-        print(plot2_stderr)
+    stderr_text = filter_kicad_stderr(plot2_stderr)
+    if stderr_text:
+        print(stderr_text)
 
     if not plot1_stdout or not plot2_stdout:
         print("ERROR: Something happened with {}".format(settings.sch_plot_prog))
         exit(1)
 
+    # Schematic SVGs keep the drawing sheet, so they are never cropped to
+    # content. Tag them so the triptych frontend knows the board bounds are
+    # unknown (see the data-kidiff-view handling in triptych.js).
+    for output_path in (commit1_output_path, commit2_output_path):
+        sch_dir = os.path.join(output_path, "sch")
+
+        if not os.path.isdir(sch_dir):
+            continue
+
+        for svg_name in fnmatch.filter(os.listdir(sch_dir), "*.svg"):
+            tag_svg_view(os.path.join(sch_dir, svg_name), "page")
+
     return commit1_hash, commit2_hash
+
+
+ROOT_SVG_TAG_RE = re.compile(r"<svg\b[^>]*>", re.DOTALL)
+SVG_VIEW_ATTR_RE = re.compile(r'\s+data-kidiff-view="[^"]*"', re.DOTALL)
+
+
+def tag_svg_view(svg_path, flag):
+    """Stamp an SVG's root tag with data-kidiff-view="cropped"|"page".
+
+    Mirrors plot_kicad_pcb.set_svg_view_flag for SVGs kidiff does not plot
+    itself (the schematic SVGs come from kicad-cli).
+    """
+
+    with open(svg_path, "r", encoding="utf-8") as handle:
+        content = handle.read()
+
+    match = ROOT_SVG_TAG_RE.search(content)
+
+    if not match:
+        return False
+
+    root = SVG_VIEW_ATTR_RE.sub("", match.group(0))
+    new_root = root[:-1].rstrip() + ' data-kidiff-view="{}">'.format(flag)
+
+    content = content[:match.start()] + new_root + content[match.end():]
+
+    with open(svg_path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+
+    return True
 
 
 
@@ -256,6 +348,7 @@ def generate_assets(repo_path, kicad_project_dir, board_filename, output_dir1, o
     web_index = os.path.join(web_dir + "/index.html")
     web_style = os.path.join(web_dir + "/style.css")
     triptych_style = os.path.join(triptych_dir + "triptych.css")
+    triptych_script = os.path.join(triptych_dir + "triptych.js")
     web_favicon = os.path.join(web_dir + "/favicon.ico")
     blank_svg = os.path.join(assets_folder + "/blank.svg")
 
@@ -270,6 +363,9 @@ def generate_assets(repo_path, kicad_project_dir, board_filename, output_dir1, o
 
     triptych_css = os.path.join(assets_folder, "triptych.css")
     shutil.copyfile(triptych_css, triptych_style)
+
+    triptych_js = os.path.join(assets_folder, "triptych.js")
+    shutil.copyfile(triptych_js, triptych_script)
 
     favicon = os.path.join(assets_folder, "favicon.ico")
     shutil.copyfile(favicon, web_favicon)
@@ -321,11 +417,11 @@ def generate_assets(repo_path, kicad_project_dir, board_filename, output_dir1, o
 
 
 def getBoardData(board):
-    """Takes a board reference and returns the
-    basic parameters from it.
-    Might be safer to split off the top section
-    before the modules to avoid the possibility of
-    recycling keywords like 'title'"""
+    """Return the basic parameters of a .kicad_pcb file.
+
+    Header fields (title, company, ...) are read from the top-level token, and
+    the counts are whole-file matches of each primitive's opening token.
+    """
 
     prms = {
         "title": "",
@@ -342,15 +438,31 @@ def getBoardData(board):
     }
 
     with open(board, "r") as f:
-        for line in f:
-            words = line.strip("\t ()").split()
-            for key in prms:
-                if len(words) > 1:
-                    if key == words[0]:
-                        complete = ""
-                        for i in range(1, len(words)):
-                            complete += words[i].strip("\t ()").replace('"', "") + " "
-                        prms[key] = complete
+        text = f.read()
+
+    for key in ("title", "rev", "company", "date", "page"):
+        match = re.search(
+            r"(?m)^\s*\(" + key + r'\s+"([^"]*)"', text
+        )
+        if match:
+            prms[key] = match.group(1)
+
+    thickness = re.search(r"(?m)^\s*\(thickness\s+([0-9.]+)\)", text)
+    if thickness:
+        prms["thickness"] = thickness.group(1)
+
+    def count(keyword):
+        return len(re.findall(r"(?m)^\s*\(" + keyword + r"\b", text))
+
+    prms["modules"] = count("footprint") + count("module")
+    prms["drawings"] = (
+        count("gr_line") + count("gr_circle") + count("gr_arc")
+        + count("gr_rect") + count("gr_poly") + count("gr_text")
+    )
+    prms["nets"] = len(re.findall(r"(?m)^\s*\(net\s+\d+\s+\"[^\"]*\"", text))
+    prms["tracks"] = count("segment")
+    prms["zones"] = count("zone")
+
     return prms
 
 
@@ -439,6 +551,39 @@ def html_class_from_layer_id(layer_id):
     return class_name
 
 
+def index_page_values(output_dir1, output_dir2, commit_datetimes, board1_info, board2_info):
+    """Collect the placeholder values used by index_header.html and index_gallery_item.html."""
+
+    date1, time1, date2, time2 = commit_datetimes.replace('"', "").split(" ")
+
+    return {
+        "board_title": board1_info.get("title"),
+        "board_company": board1_info.get("company"),
+        "date1": date1,
+        "date2": date2,
+        "time1": time1,
+        "time2": time2,
+        "hash1": output_dir1,
+        "hash2": output_dir2,
+        "thickness1": board1_info.get("thickness"),
+        "thickness2": board2_info.get("thickness"),
+        "drawings1": board1_info.get("drawings"),
+        "drawings2": board2_info.get("drawings"),
+        "tracks1": board1_info.get("tracks"),
+        "tracks2": board2_info.get("tracks"),
+        "zones1": board1_info.get("zones"),
+        "zones2": board2_info.get("zones"),
+        "modules1": board1_info.get("modules"),
+        "modules2": board2_info.get("modules"),
+        "nets1": board1_info.get("nets"),
+        "nets2": board2_info.get("nets"),
+    }
+
+
+def render_index_header(values):
+    return custom_page.index_header.format(**values)
+
+
 def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, output_dir1, output_dir2, commit_datetimes):
     """Write out HTML using template. Iterate through files in diff directories, generating
     thumbnails and three way view (triptych) page.
@@ -452,56 +597,22 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
 
     index_html = open(web_index, "w")
 
-    date1, time1, date2, time2 = commit_datetimes.replace('"', "").split(" ")
-
     board1_info = getBoardData(board1_path)
     board2_info = getBoardData(board2_path)
 
     board_title = board1_info.get("title")
-    board_company = board1_info.get("company")
 
-    # ======
+    index_values = index_page_values(output_dir1, output_dir2, commit_datetimes, board1_info, board2_info)
 
-    thickness1 = board1_info.get("thickness")
-    drawings1 = board1_info.get("drawings")
-    tracks1 = board1_info.get("tracks")
-    zones1 = board1_info.get("zones")
-    modules1 = board1_info.get("modules")
-    nets1 = board1_info.get("nets")
+    index_html.write(render_index_header(index_values))
 
-    # ======
-
-    thickness2 = board2_info.get("thickness")
-    drawings2 = board2_info.get("drawings")
-    tracks2 = board2_info.get("tracks")
-    zones2 = board2_info.get("zones")
-    modules2 = board2_info.get("modules")
-    nets2 = board2_info.get("nets")
-
-    index_header = custom_page.index_header.format(
-        board_title=board_title,
-        board_company=board_company,
-        date1=date1,
-        date2=date2,
-        time1=time1,
-        time2=time2,
-        hash1=output_dir1,
-        hash2=output_dir2,
-        thickness1=thickness1,
-        thickness2=thickness2,
-        drawings1=drawings1,
-        drawings2=drawings2,
-        tracks1=tracks1,
-        tracks2=tracks2,
-        zones1=zones1,
-        zones2=zones2,
-        modules1=modules1,
-        modules2=modules2,
-        nets1=nets1,
-        nets2=nets2,
-    )
-
-    index_html.write(index_header)
+    # Kept alive for live_assets mode so the webserver can re-render pages from
+    # the current templates without re-plotting. Filled in as the loop runs.
+    live_page_data = {
+        "index": index_values,
+        "gallery_items": [],
+        "triptych": {},
+    }
 
     source_dir = os.path.join(settings.output_dir, output_dir1)
     triptych_dir = os.path.join(settings.output_dir, "web", "triptych")
@@ -513,12 +624,20 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
     board2_path = os.path.join(output_dir2, board_filename)
     diff_path   = os.path.join(settings.output_dir, "diff.txt")
 
+    board1_items, board_layer_names = board_diff.parse_board_items(
+        os.path.join(settings.output_dir, board1_path)
+    )
+    board2_items, _ = board_diff.parse_board_items(
+        os.path.join(settings.output_dir, board2_path)
+    )
+
     stdout, stderr = settings.run_cmd(settings.output_dir, [settings.diffProg, board2_path, board1_path])
 
     with open(diff_path, "a") as fout:
         fout.write(stdout)
 
     project_name, _ = os.path.splitext(board_filename)
+    page_filename = board_filename.replace(".kicad_pcb", ".kicad_sch")
 
     # sch
     svg_path_schs = []
@@ -561,16 +680,40 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
         triptych_html = file_name + ".html"
         triptych_html_path = os.path.join(triptych_dir, triptych_html)
 
-        index_gallery_item = custom_page.index_gallery_item.format(
-            hash1=output_dir1,
-            hash2=output_dir2,
-            layer_name=layer_name,
-            filename_svg=f.replace(" ", "%20"),
-            triptych_html=triptych_html,
-            layer_class=html_class_from_layer_id(layer_id),
-        )
+        if layer_id >= 0:
+            # All PCB layer tiles share the same .kicad_pcb source, so the
+            # board files determine whether any of them changed.
+            files_identical = file_cmp.files_equal(
+                os.path.join(settings.output_dir, output_dir1, board_filename),
+                os.path.join(settings.output_dir, output_dir2, board_filename),
+            )
+        else:
+            # Schematic pages diff the .kicad_sch sheet that drew the page.
+            sch_path1 = schematic_diff.schematic_file_for_page(
+                os.path.join(settings.output_dir, output_dir1), page_filename, file_name
+            )
+            sch_path2 = schematic_diff.schematic_file_for_page(
+                os.path.join(settings.output_dir, output_dir2), page_filename, file_name
+            )
+            files_identical = file_cmp.files_equal(sch_path1, sch_path2)
+
+        # A tile whose source file did not change is marked like an empty
+        # diff tab, so the main page shows where nothing happened.
+        caption = layer_name + (" (=)" if files_identical else "")
+
+        gallery_values = {
+            "hash1": output_dir1,
+            "hash2": output_dir2,
+            "layer_name": caption,
+            "filename_svg": f.replace(" ", "%20"),
+            "triptych_html": triptych_html,
+            "layer_class": html_class_from_layer_id(layer_id),
+        }
+
+        index_gallery_item = custom_page.index_gallery_item.format(**gallery_values)
 
         index_html.write(index_gallery_item)
+        live_page_data["gallery_items"].append(gallery_values)
 
         with open(triptych_html_path, "w") as triptych_out_html:
 
@@ -579,162 +722,82 @@ def assemble_html(kicad_pcb_path, repo_path, kicad_project_dir, board_filename, 
             else:
                 n = i+1
 
-            triptych_data = custom_page.triptych_html.format(
-                hash1=output_dir1,
-                hash2=output_dir2,
-                layer_name=layer_name,
-                filename_svg=f,
-                layer_class=html_class_from_layer_id(layer_id),
-                previous_page=triptych_htmls[i-1],
-                next_page=triptych_htmls[n],
-                index=i+1,
-                homepage="../../../web/",
-                board_title=board_title,
-            )
+            triptych_values = {
+                "hash1": output_dir1,
+                "hash2": output_dir2,
+                "layer_name": layer_name,
+                "filename_svg": f,
+                "layer_class": html_class_from_layer_id(layer_id),
+                "previous_page": triptych_htmls[i-1],
+                "next_page": triptych_htmls[n],
+                "index": i+1,
+                "homepage": "../../../web/",
+                "board_title": board_title,
+            }
+
+            triptych_data = custom_page.triptych_html.format(**triptych_values)
 
             triptych_out_html.write(triptych_data)
 
-            out_html = "\n".join(
-                re.sub("status [1-9][0-9]", "", line)
-                for line in stdout.splitlines()
-                if layer_name_orig in line
-            )
+            if layer_id >= 0:
+                canonical_layer = board_layer_names.get(layer_id, layer_name_orig)
+                processed = board_diff.process_diff(board1_items, board2_items, canonical_layer)
+            else:
+                sch_items1 = schematic_diff.parse_schematic_items(sch_path1) if sch_path1 else []
+                sch_items2 = schematic_diff.parse_schematic_items(sch_path2) if sch_path2 else []
+                processed = schematic_diff.process_schematic_diff(sch_items1, sch_items2)
 
-            processed = process_diff(out_html, layer_name_orig)
+                # A sheet added or removed in one revision is a real diff (its
+                # items show as added/removed), so only warn when the page
+                # cannot be resolved in either revision: without this, a broken
+                # mapping would render as silently empty tables.
+                if sch_path1 is None and sch_path2 is None:
+                    processed = schematic_diff.schematic_diff_warning(file_name) + processed
             processed += custom_page.triptych_footer
 
             triptych_out_html.write(processed)
 
+            live_page_data["triptych"][triptych_html] = {
+                "values": triptych_values,
+                "diff_html": processed,
+            }
+
     index_html.write(custom_page.index_footer)
 
-
-def process_diff(diff_text, mod):
-
-    keywords = [
-        ("module ", "Modules", ("Component", "Reference", "Timestamp")),
-        ("gr_text ", "Text", ("Text", "Position")),
-        ("\\(via ", "Vias", ("Coordinate", "Size", "Drill", "Layers", "Net")),
-        ("fp_text \\w+ ", "FP Text", ("Reference", "Coordinate")),
-        (
-            "\\(pad ",
-            "Pads",
-            ("Number", "Type", "Shape", "Coordinate", "Size", "Layers", "Ratio"),
-        ),
-        ("\\(gr_line ", "Graphics", ("Start", "End ", "Width", "Net")),
-        ("\\(fp_arc", "Arcs", ("Start", "End ", "Angle", "Width")),
-        ("\\(segment", "Segments", ("Start", "End ", "Width", "Net", "Timestamp")),
-        ("\\(fp_circle", "Circles", ("Centre", "End ", "Width")),
-    ]
-
-    d = {
-        "\\(start ": "<td>",
-        "\\(end ": "<td>",
-        "\\(width ": "<td>",
-        "\\(tedit ": "<td>",
-        "\\(tstamp ": "<td>",
-        "\\(at ": "<td>",
-        "\\(size ": "<td>",
-        "\\(drill ": "<td>",
-        "\\(layers ": "<td>",
-        "\\(net ": "<td>",
-        "\\(roundrect_rratio ": "<td>",
-        "\\(angle ": "<td>",
-        "\\(center ": "<td>",
-        "\\)": "</td>",
-        "user (\\w+)": r"<td>\1</td>",
-        "reference (\\w+)": r"<td>\1</td>",
-        "([0-9]) smd": r"<td>\1</td><td>Surface</td>",
-        "roundrect": "<td>Rounded</td>",
-        "rect": "<td>Rectangle</td>",
-        "\\(([^ ]+) ": r"<td>\1</td>",
-        '(?<=")(.*)(?=")': r"<td>\1</td>",
-        '["]': r"",
-        "[**]": r"",
-    }
-
-    final = ""
-    content = ""
-    output = ""
-    combined = ""
-    tbL = ""
-    tbR = ""
-    checked = "checked='checked'"
-
-    top1 = """
-        <input name='tabbed' id='tabbed{tabn}' type='radio' {checked}/>
-        <section>
-            <h1>
-                <label for='tabbed{tabn}'>{label}</label>
-            </h1>
-            <div>
-                {content}
-            </div>
-        </section>
-    """
-
-    tsl = """
-        <div class='responsive'>
-            <div class = 'tbl'>
-                <table style="border: 2px solid #555; width: 100%; height: 2px;">
-    """
-
-    tsr = """
-        <div class='responsive'>
-            <div class = 'tbr'>
-                <table style="border: 2px solid #555; width: 100%; height: 2px;">
-    """
-
-    clearfix = """
-        <div class='clearfix'></div>
-        <div style='padding:6px;'></div>
-    """
-
-    for indx, layer_info in enumerate(keywords):
-
-        combined = tbL = tbR = "<tr>"
-        for indx2, parameter in enumerate(layer_info[2]):
-            tbR = tbR + "<th>" + parameter + "</th>\n"
-            tbL = tbL + "<th>" + parameter + "</th>\n"
-        tbR = tbR + "</tr>"
-        tbL = tbL + "</tr>"
-
-        for line in diff_text.splitlines():
-            if re.search(layer_info[0], line) and (mod in line):
-                output = re.sub(layer_info[0], "", line)
-                output = output.replace("(layer " + mod + ")", "")
-
-                for item, replace in d.items():
-                    output = re.sub(item, replace, output)
-
-                if output.count("<td>") == indx2:
-                    output += "<td></td>\n"
+    global live_pages
+    live_pages = live_page_data
 
 
-                if output == "<td>":
-                    output = ""
+def render_live_index():
+    """Rebuild index.html from the current templates using the stashed page data."""
 
-                output += "</tr>\n"
+    if live_pages is None:
+        return None
 
-                if output[0] == ">":
-                    tbL = tbL + "<tr>" + output[1:]
-                elif output[0] == "<":
-                    tbR = tbR + "<tr>" + output[1:]
+    values = live_pages["index"]
 
-        combined = (
-            tsl + tbL + "</table></div></div>\n" + tsr + tbR + "</table></div></div>\n"
-        )
+    parts = [render_index_header(values)]
 
-        content = top1.format(
-            tabn=indx, content=combined, label=layer_info[1], checked=checked
-        )
+    for gallery_values in live_pages["gallery_items"]:
+        parts.append(custom_page.index_gallery_item.format(**gallery_values))
 
-        checked = ""
+    parts.append(custom_page.index_footer)
 
-        final = final + content
+    return "".join(parts)
 
-    final = "<div class = 'tabbed'>" + final + "</div>" + clearfix
 
-    return final
+def render_live_triptych(page_name):
+    """Rebuild one triptych page from the current templates, or None if unknown."""
+
+    if live_pages is None:
+        return None
+
+    page = live_pages["triptych"].get(page_name)
+
+    if page is None:
+        return None
+
+    return custom_page.triptych_html.format(**page["values"]) + page["diff_html"]
 
 
 def is_tool_available(name):
@@ -751,22 +814,131 @@ class WebServerHandler(http.server.SimpleHTTPRequestHandler):
             **kwargs
         )
 
+    def live_output_path(self, translated):
+        """Return the path relative to the output root, using POSIX separators."""
+
+        root = os.path.realpath(settings.output_dir)
+        real_path = os.path.realpath(translated)
+
+        if not real_path.startswith(root + os.sep):
+            return None
+
+        return os.path.relpath(real_path, root).replace(os.sep, "/")
+
+    def translate_path(self, path):
+        translated = super().translate_path(path)
+
+        if not settings.live_assets:
+            return translated
+
+        # Pick up template edits before anything below renders a page.
+        custom_page.reload_templates()
+
+        rel_path = self.live_output_path(translated)
+
+        if rel_path in live_asset_paths:
+            asset_path = os.path.join(assets_folder, live_asset_paths[rel_path])
+
+            if os.path.isfile(asset_path):
+                return asset_path
+
+        return translated
+
+    def send_head(self):
+        if settings.live_assets:
+            rendered = self.live_page_body()
+
+            if rendered is not None:
+                return self.send_rendered(rendered)
+
+        return super().send_head()
+
+    def live_page_body(self):
+        """Render index/triptych HTML from the current templates, or None."""
+
+        rel_path = self.live_output_path(super().translate_path(self.path))
+
+        if rel_path == "web/index.html":
+            # Pick up template edits before rendering this page.
+            custom_page.reload_templates()
+            return render_live_index()
+
+        if rel_path and rel_path.startswith("web/triptych/") and rel_path.endswith(".html"):
+            custom_page.reload_templates()
+            return render_live_triptych(os.path.basename(rel_path))
+
+        return None
+
+    def send_rendered(self, text):
+        """Serve in-memory HTML with no caching so template edits always show."""
+
+        body = text.encode("utf-8")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        # do_GET() copies this file object to the response; HEAD skips the body.
+        return io.BytesIO(body)
+
     def log_message(self, format, *args):
         return
 
 
-def start_web_server(port, kicad_project_path):
+def start_web_server(port, kicad_project_path, open_browser=True):
     with socketserver.TCPServer(("", port), WebServerHandler) as httpd:
         url = "http://127.0.0.1:{port}/web/index.html".format(port=str(port))
+        live_note = ""
+        if settings.live_assets:
+            live_note = " (live assets: {assets})".format(assets=assets_folder)
         print("")
-        print("Starting webserver at {url}".format(url=url))
+        print("Starting webserver at {url}{note}".format(url=url, note=live_note))
         print("(Hit Ctrl+C to exit)")
-        webbrowser.open(url)
+        if open_browser:
+            webbrowser.open(url)
         httpd.serve_forever()
 
 
 def signal_handler(sig, frame):
     sys.exit(0)
+
+
+def options_summary(args):
+    """Return short labels for the non-default CLI options in effect.
+
+    Printed once in the run header so enabled flags describe themselves in
+    one place instead of scattering messages through the plotting code.
+    """
+
+    options = []
+
+    if args.gui:
+        options.append("gui commit picker")
+
+    if args.port != default_port:
+        options.append("port {}".format(args.port))
+
+    if args.webserver_disable:
+        options.append("no webserver")
+
+    if args.frame:
+        options.append("plot whole page frame")
+
+    if args.remove:
+        options.append("remove output dir first")
+
+    if args.numbers:
+        options.append("layer ids only in filenames")
+
+    if args.live_assets:
+        options.append("live assets (dev)")
+
+    if args.no_browser:
+        options.append("no browser")
+
+    return options
 
 
 def parse_cli_args():
@@ -776,14 +948,7 @@ def parse_cli_args():
     parser.add_argument("-g", "--gui", action="store_true", help="Use gui")
     parser.add_argument("-s", "--scm", type=str, help="Select SCM (git, svn, fossil)")
     parser.add_argument(
-        "-d",
-        "--display",
-        type=str,
-        help="Set DISPLAY value, default :1.0",
-        default=":1.0",
-    )
-    parser.add_argument(
-        "-p", "--port", type=int, help="Set webserver port", default=9092
+        "-p", "--port", type=int, help="Set webserver port", default=default_port
     )
     parser.add_argument(
         "-w",
@@ -811,6 +976,19 @@ def parse_cli_args():
     parser.add_argument(
         "-n", "--numbers", action="store_true", help="Remove layer names from files, use the id only."
     )
+    parser.add_argument(
+        "--live-assets",
+        "--dev",
+        action="store_true",
+        dest="live_assets",
+        help="Serve assets and re-render pages from kidiff/assets/ while the webserver runs",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        dest="no_browser",
+        help="Do not open a browser window for the webserver (useful for tests and headless runs)",
+    )
     args = parser.parse_args()
 
     if args.verbose >= 3:
@@ -828,6 +1006,12 @@ if __name__ == "__main__":
 
     if args.verbose:
         settings.verbose = args.verbose
+
+    if args.live_assets:
+        settings.live_assets = True
+
+        if args.webserver_disable:
+            print("WARNING: --live-assets has no effect with -w (webserver disabled)")
 
     if args.kicad_pcb is None:
         kicad_pcb_path, kicad_project_path, board_filename = launch_filepicker()
@@ -894,6 +1078,10 @@ if __name__ == "__main__":
     print("   Board File Name:", board_filename)
     print("        Output Dir:", settings.output_dir)
 
+    options = options_summary(args)
+    if options:
+        print("           Options:", ", ".join(options))
+
     scm_artifacts = scm.get_artefacts(repo_path, kicad_project_dir, board_filename)
 
     if args.verbose >= 1 or args.list_commits:
@@ -938,7 +1126,12 @@ if __name__ == "__main__":
 
     if not args.webserver_disable:
         try:
-            start_web_server(args.port, kicad_project_dir)
-        except:
-            print("\nPort {} already in use.".format(args.port))
-            print("Kill previews server or change the port with '-p PORT_NUMBER'")
+            start_web_server(args.port, kicad_project_dir, open_browser=not args.no_browser)
+        except OSError as error:
+            # A bare except would also swallow the SystemExit raised by
+            # signal_handler on Ctrl+C and misreport it as a port conflict.
+            if error.errno == errno.EADDRINUSE:
+                print("\nPort {} already in use.".format(args.port))
+                print("Kill previews server or change the port with '-p PORT_NUMBER'")
+            else:
+                raise

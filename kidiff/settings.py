@@ -20,8 +20,12 @@ global pcb_plot_prog
 
 global output_dir
 global web_dir
+global live_assets
 
 verbose = 0
+
+# Serve assets and re-render pages from kidiff/assets/ while a webserver runs.
+live_assets = False
 
 gitProg = "git"
 fossilProg = "fossil"

@@ -24,6 +24,8 @@ html {
 
 .tabbed {
     float: left;
+    display: flex;
+    flex-wrap: wrap;
     width: 100%;
     padding: 0 6px;
 }
@@ -32,13 +34,20 @@ html {
     display: none;
 }
 
+/* display:contents promotes each section's h1 (tab) and div (panel) to
+   direct flex items of .tabbed. The tabs flow in order and wrap onto
+   further rows when they overflow the width; the one visible panel has
+   order:99 and full width, so it always sits on its own row below the
+   whole tab strip, no matter how many rows the tabs need. */
+.tabbed>section {
+    display: contents;
+}
+
 .tabbed>section>h1 {
     font: 14px arial, sans-serif;
-    float: left;
     box-sizing: border-box;
     margin: 0;
     padding: 0.5em 0.1em 0;
-    overflow: hidden;
     font-size: 1em;
     font-weight: normal;
 }
@@ -61,12 +70,11 @@ html {
 }
 
 .tabbed>section>div {
+    order: 99;
     position: relative;
     z-index: 1;
-    float: right;
     box-sizing: border-box;
     width: 100%;
-    margin: 1.95em 0 0 -100%;
     padding: 0.25em 0.75em;
     border: 1px solid #555555;
     box-shadow: none;
@@ -101,7 +109,9 @@ a:hover {
 
 .gallery img {
     width: 100%;
-    height: auto;
+    height: 160px;
+    object-fit: contain;
+    display: block;
 }
 
 .title {
@@ -152,24 +162,26 @@ a:hover {
 }
 
 .responsive {
-    padding: 0 6px;
-    float: left;
-    width: 19.99999%;
-    margin: 6px 0;
+    width: 100%;
+    margin: 0;
 }
 
-@media only screen and (max-width:700px) {
-    .responsive {
-        width: 49.98%;
-        margin: 6px 0;
-    }
-}
+.gallery-grid {
+    display: grid;
+    /* Fit as many columns as possible without letting a tile get narrower than
+       300px, so the count keeps growing with the viewport. */
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+    align-items: start;
 
-@media only screen and (max-width:500px) {
-    .responsive {
-        width: 100%;
-        margin: 6px 0;
-    }
+    /* Break out of the body's 45cm column so ultra-wide screens keep adding
+       columns instead of widening the tiles. */
+    width: 100vw;
+    position: relative;
+    left: 50%;
+    margin-left: -50vw;
+    padding: 0 0.5em;
+    box-sizing: border-box;
 }
 
 .responsivefull {

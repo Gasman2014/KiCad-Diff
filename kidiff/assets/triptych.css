@@ -24,6 +24,8 @@ table {
 
 .tabbed {
     float: left;
+    display: flex;
+    flex-wrap: wrap;
     width: 100%;
     padding: 0 6px;
 }
@@ -32,13 +34,20 @@ table {
     display: none;
 }
 
+/* display:contents promotes each section's h1 (tab) and div (panel) to
+   direct flex items of .tabbed. The tabs flow in order and wrap onto
+   further rows when they overflow the width; the one visible panel has
+   order:99 and full width, so it always sits on its own row below the
+   whole tab strip, no matter how many rows the tabs need. */
+.tabbed>section {
+    display: contents;
+}
+
 .tabbed>section>h1 {
     font: 14px arial, sans-serif;
-    float: left;
     box-sizing: border-box;
     margin: 0;
     padding: 0.5em 0.1em 0;
-    overflow: hidden;
     font-size: 1em;
     font-weight: normal;
 }
@@ -61,12 +70,11 @@ table {
 }
 
 .tabbed>section>div {
+    order: 99;
     position: relative;
     z-index: 1;
-    float: right;
     box-sizing: border-box;
     width: 100%;
-    margin: 1.95em 0 0 -100%;
     padding: 0.25em 0.75em;
     border: 1px solid #555;
     box-shadow: none;
